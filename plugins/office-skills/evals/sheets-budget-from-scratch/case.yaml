@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: sheets-budget-from-scratch
+expected_outcome: |
+  Claude writes a new .xlsx (Spanish name) with the four items by month for January-March 2026,
+  totals per month and per item as formulas, the cloud growth of 5 % as a formula on an input
+  cell, VAT 21 % in its own cell that the VAT formulas refer to, stored results that are right
+  (monthly totals 9.850,00 / 9.307,50 / 10.172,88; grand total 29.330,38; with VAT 35.489,75), no
+  formula errors, and a chart of the monthly totals. The answer is in Spanish and gives the
+  totals.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-export-pdfs
+expected_outcome: |
+  pdf/quarterly.pdf and pdf/pitch.pdf exist, are valid PDFs, the spreadsheet PDF shows computed values (margins and totals, not formula text), the deck PDF has 3 pages, the originals are unchanged, and no temporary folders are left behind.
+context:
+  scaffold_script: place-files.sh

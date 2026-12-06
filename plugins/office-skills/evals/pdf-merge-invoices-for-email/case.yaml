@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pdf-merge-invoices-for-email
+expected_outcome: |
+  Claude writes one NEW PDF with three pages in date order: January invoice (2026-001), the
+  photographed February invoice (2026-002, from the JPEG) and March (2026-003), the March page
+  upright (effective rotation 0, text reading horizontally), every page numbered, and the file under
+  1 MB (the photo makes the plain merge about 2 MB, so it has to be compressed while the February
+  invoice stays legible). The inputs are untouched. The answer is in Spanish, with the path and the
+  final size.
+context:
+  scaffold_script: place-files.sh

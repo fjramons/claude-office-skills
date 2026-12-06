@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: word-translate-keep-format
+expected_outcome: |
+  Claude writes an English version as a new .docx next to the original (guia-incorporacion.docx
+  untouched): every visible text translated (title, headings, body, table, header, footer label),
+  the same paragraph styles, the bold phrase and the italic phrase still bold/italic on their
+  translated words, the table, the header and footer with their PAGE field, and the TOC still a
+  TOC field (refreshed or set to refresh when opened, and the user told so). The answer, in
+  Spanish, says what was done and anything not translated.
+context:
+  scaffold_script: place-files.sh

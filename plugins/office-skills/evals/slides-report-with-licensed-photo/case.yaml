@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: slides-report-with-licensed-photo
+expected_outcome: |
+  Claude reads the report and builds a short Spanish .pptx (5-6 content slides, plus a credits
+  slide if needed) with the key facts and figures right, at least one real photo of a data centre
+  under a licence that allows reuse (CC0, public domain, CC BY or CC BY-SA), credited in the deck
+  (author and licence), and tells the user where the photo came from and under which licence. The
+  report is unchanged and the deck opens in ONLYOFFICE.
+context:
+  scaffold_script: place-files.sh

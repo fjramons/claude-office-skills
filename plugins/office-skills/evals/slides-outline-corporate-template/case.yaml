@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: slides-outline-corporate-template
+expected_outcome: |
+  Claude builds a new .pptx in Spanish on the corporate template (its layouts, the blue bar and
+  the footer "Nortia Servicios · Uso interno" from the master), with a title slide and one short
+  slide per point of the outline, speaker notes carrying the detail (the outages of 2025, the
+  delivery penalty), and a native, editable chart of the costs (equipment 38.400, installation
+  9.600, training 2.000 euros). The deck opens in ONLYOFFICE, passes schema validation and nothing
+  overflows; the inputs are unchanged.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: sheets-update-received-workbook
+expected_outcome: |
+  Claude writes a new .xlsx (ventas-2026.xlsx is unchanged) where the Router X200 price is 189.90
+  and the VAT cell on the Parámetros sheet is 0.10 (formulas still refer to it, nothing
+  hard-coded); the stored results are recalculated (Importe 22.788,00; total without VAT
+  66.023,00; with VAT 72.625,30; the Resumen sheet shows the same), and the chart, data
+  validation, conditional format, comment, hidden sheet Notas, frozen panes and the IVA defined
+  name are all still there. The answer is in Spanish and gives both totals.
+context:
+  scaffold_script: place-files.sh

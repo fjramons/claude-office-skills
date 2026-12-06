@@ -1,0 +1,799 @@
+#!/usr/bin/env bash
+# Script-level self-tests for office-skills (no Claude needed). Safe: never installs or downloads
+# anything, never touches the user's config (XDG_CONFIG_HOME is redirected) or documents.
+#
+#   selftest            # all sections
+#   selftest SECTION…   # core config hook envdetect mcp openguard render fidelity md2docx fonts word slides sheets pdf docbuilder lang
+#
+# Sandboxed apps cannot see /tmp, so render tests work in a temporary folder under
+# ~/.cache/claude-office-skills/ (removed at the end).
+# Prints "PASS name" / "FAIL name: detail" / "SKIP name: reason" and a summary; exit 1 on any FAIL.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN="$(cd "$HERE/.." && pwd)"
+SK="$PLUGIN/skills"
+. "$HERE/lib/portable.sh"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/office-selftest.XXXXXX")
+mkdir -p "$HOME/.cache/claude-office-skills"
+WORK=$(mktemp -d "$HOME/.cache/claude-office-skills/selftest.XXXXXX")
+export XDG_CONFIG_HOME="$TMP/config"
+unset OFFICE_SKILLS_CONFIG
+pass=0 fail=0 skip=0
+ok()   { echo "PASS $1"; pass=$((pass + 1)); }
+ko()   { echo "FAIL $1: $2"; fail=$((fail + 1)); }
+sk()   { echo "SKIP $1: $2"; skip=$((skip + 1)); }
+jq_()  { python3 -c "import json,sys; d=json.loads(sys.stdin.read().strip().splitlines()[-1].split(' ',1)[-1]); sys.exit(0 if ($1) else 1)"; }
+SECTIONS=("$@")
+sec() { [[ ${#SECTIONS[@]} -eq 0 ]] && return 0; local s; for s in "${SECTIONS[@]}"; do [[ $s == "$1" ]] && return 0; done; return 1; }
+found() { "$HERE/env_detect" "$1" 2>/dev/null | grep -q '"found": true'; }
+
+# ------------------------------------------------------------------ core helpers
+if sec core; then
+  [[ $(abspath "/a/b/../c/./d") == /a/c/d ]] && ok "portable.abspath" || ko "portable.abspath" "$(abspath /a/b/../c/./d)"
+  [[ $(lower "ÁBC Def") == *"bc def" ]] && ok "portable.lower" || ko "portable.lower" "$(lower 'ÁBC Def')"
+  for f in env_detect office-config mcp-launch oo_render open_guard fidelity_check soffice selftest; do
+    [[ -x $HERE/$f ]] || ko "core.executable" "$f"
+  done; ok "core.scripts-executable"
+  for f in "$HERE"/env_detect "$HERE"/office-config "$HERE"/mcp-launch "$HERE"/oo_render "$HERE"/open_guard \
+           "$HERE"/fidelity_check "$PLUGIN"/hooks/permissions.py; do
+    # parse only: py_compile would write __pycache__ inside the plugin
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$f" 2>/dev/null || ko "core.python-syntax" "$f"
+  done
+  python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$SK/office-convert/scripts/md2docx.py" \
+    && ok "core.python-syntax" || ko "core.python-syntax" "md2docx.py"
+  for f in "$HERE"/soffice "$HERE"/selftest "$HERE"/lib/*.sh "$SK"/*/scripts/*.sh; do
+    [[ -f $f ]] && { bash -n "$f" || ko "core.bash-syntax" "$f"; }
+  done; ok "core.bash-syntax"
+  python3 -c 'import json,sys; [json.load(open(f)) for f in sys.argv[1:]]' "$PLUGIN/.mcp.json" "$PLUGIN/hooks/hooks.json" \
+    "$PLUGIN/.claude-plugin/plugin.json" && ok "core.json-manifests" || ko "core.json-manifests" "invalid JSON"
+fi
+
+# ------------------------------------------------------------------ config
+if sec config; then
+  OC="$HERE/office-config"
+  "$OC" set OFFICE_WORK_DIR "~/work dir" >/dev/null && [[ $("$OC" get OFFICE_WORK_DIR) == "$HOME/work dir" ]] \
+    && ok "config.set-get-tilde" || ko "config.set-get-tilde" "$("$OC" get OFFICE_WORK_DIR)"
+  [[ $(stat -c %a "$("$OC" path)" 2>/dev/null || stat -f %Lp "$("$OC" path)") == 600 ]] && ok "config.mode-600" || ko "config.mode-600" "not 600"
+  "$OC" set EVIL_KEY 1 >/dev/null 2>&1 && ko "config.reject-unknown-key" "accepted" || ok "config.reject-unknown-key"
+  printf 'OFFICE_WORK_DIR=$(touch %s/pwned)\nOFFICE_AUTHOR=`touch %s/pwned2`\nWORD_X="; touch %s/pwned3"\n' "$TMP" "$TMP" "$TMP" > "$("$OC" path)"
+  ( . "$HERE/lib/config.sh"; cfg OFFICE_WORK_DIR >/dev/null; cfg OFFICE_AUTHOR >/dev/null; cfg WORD_X >/dev/null )
+  "$OC" show >/dev/null; "$HERE/mcp-launch" deckcraft --print >/dev/null 2>&1
+  "$SK/office-convert/scripts/docbuilder.sh" path >/dev/null 2>&1
+  [[ ! -e $TMP/pwned && ! -e $TMP/pwned2 && ! -e $TMP/pwned3 ]] && ok "config.never-executed" || ko "config.never-executed" "a payload ran"
+  [[ $( . "$HERE/lib/config.sh"; cfg OFFICE_WORK_DIR ) == '$(touch '* ]] && ok "config.value-literal" || ko "config.value-literal" "value altered"
+  OFFICE_AUTHOR=fromenv bash -c ". '$HERE/lib/config.sh'; cfg OFFICE_AUTHOR" | grep -qx fromenv && ok "config.env-wins" || ko "config.env-wins" ""
+  : > "$("$OC" path)"
+  "$OC" setup-done office-convert "no-docbuilder" >/dev/null
+  [[ $("$OC" setup-status office-convert) == "done "*"limitations=no-docbuilder" ]] && ok "config.setup-done" || ko "config.setup-done" "$("$OC" setup-status office-convert)"
+  "$OC" reset office-convert >/dev/null; [[ $("$OC" setup-status office-convert) == pending ]] && ok "config.reset" || ko "config.reset" ""
+  "$OC" setup-status nosuch >/dev/null 2>&1 && ko "config.unknown-skill" "accepted" || ok "config.unknown-skill"
+fi
+
+# ------------------------------------------------------------------ permission hook
+if sec hook; then
+  hk() { python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" \
+         | python3 -I "$PLUGIN/hooks/permissions.py" "$PLUGIN"; }
+  Q() { printf '%q' "$1"; }
+  DB="$SK/office-convert/scripts/docbuilder.sh"
+  for c in "$(Q "$HERE/env_detect")" "$(Q "$HERE/env_detect") onlyoffice" "python3 -I $(Q "$HERE/env_detect")" \
+           "$(Q "$HERE/office-config") show" "$(Q "$HERE/office-config") get OFFICE_WORK_DIR" \
+           "$(Q "$HERE/open_guard") /x/y.docx" "$(Q "$DB") check" "bash $(Q "$DB") path" \
+           "uv run -q --script $(Q "$SK/word/scripts/docx_ops.py") dump 'a b.docx'" "$(Q "$SK/word/scripts/docx_ops.py") dump a.docx --json" \
+           "$(Q "$SK/word/scripts/check")" "$(Q "$SK/slides/scripts/check")" \
+           "uv run -q --script $(Q "$SK/slides/scripts/pptx_ops.py") dump 'a b.pptx' --json" \
+           "uv run -q --script $(Q "$SK/slides/scripts/images.py") credits img" "$(Q "$SK/sheets/scripts/check")" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/xlsx_ops.py") dump 'a b.xlsx' --sheet 'Sales 2026' --rows 80 --json" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/tables_extract.py") 'a b.pdf' --list" \
+           "$(Q "$SK/pdf/scripts/check")" "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") info 'a b.pdf' --json" \
+           "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") form a.pdf" "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") audit a.pdf"; do
+    [[ $(hk "$c") == *'"allow"'* ]] || { ko "hook.allow" "$c"; continue; }
+  done; ok "hook.allow-read-only"
+  for c in "$(Q "$HERE/oo_render") a.docx b.pdf" "$(Q "$HERE/office-config") set OFFICE_X 1" "$(Q "$DB") update" \
+           "$(Q "$DB") install" "$(Q "$HERE/env_detect"); rm -rf /tmp/x" "$(Q "$HERE/env_detect") | sh" \
+           "$(Q "$HERE/env_detect") \$(id)" "/elsewhere/office-skills/scripts/env_detect" \
+           "$(Q "$HERE/open_guard") a b" "$(Q "$HERE/mcp-launch") wordcraft" \
+           "uv run -q --script $(Q "$SK/word/scripts/docx_ops.py") edit a.docx e.json -o b.docx" \
+           "uv run --with x --script $(Q "$SK/word/scripts/docx_ops.py") dump a.docx" "$(Q "$SK/word/scripts/docx_ops.py") dump a.docx b.docx" \
+           "uv run -q --script $(Q "$SK/slides/scripts/pptx_ops.py") edit a.pptx e.json -o b.pptx" \
+           "uv run -q --script $(Q "$SK/slides/scripts/images.py") fetch r.json --pick 1 --to img" \
+           "uv run -q --script $(Q "$SK/slides/scripts/images.py") search rack" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/xlsx_ops.py") set a.xlsx e.json -o b.xlsx" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/xlsx_ops.py") recalc a.xlsx -o b.xlsx" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/xlsx_ops.py") dump a.xlsx --rows all" \
+           "uv run -q --script $(Q "$SK/sheets/scripts/tables_extract.py") a.pdf -o s.json" \
+           "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") redact a.pdf -o b.pdf --preset dni" \
+           "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") info a.pdf b.pdf" \
+           "uv run -q --script $(Q "$SK/pdf/scripts/pdf_ops.py") unlock a.pdf -o b.pdf"; do
+    [[ -z $(hk "$c") ]] || { ko "hook.no-decision" "$c"; continue; }
+  done; ok "hook.no-decision-for-other-commands"
+fi
+
+# ------------------------------------------------------------------ env_detect
+if sec envdetect; then
+  out=$("$HERE/env_detect")
+  printf '%s' "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert {"os","arch","locale","lang","apps"}<=set(d)' 2>/dev/null \
+    && ok "envdetect.json" || ko "envdetect.json" "invalid report"
+  py=$(command -v python3)
+  out=$(PATH=/nonexistent ENV_DETECT_NO_FLATPAK=1 "$py" "$HERE/env_detect" 2>/dev/null)
+  printf '%s' "$out" | python3 -c 'import json,sys;d=json.load(sys.stdin);assert not d["apps"]["wordcraft"]["found"] and not d["apps"]["pandoc"]["found"]' 2>/dev/null \
+    && ok "envdetect.bare-system" || ko "envdetect.bare-system" "$out"
+  [[ $(LC_ALL= LC_MESSAGES= LANG=es_ES.UTF-8 "$HERE/env_detect" | python3 -c 'import json,sys;print(json.load(sys.stdin)["lang"])') == es ]] \
+    && ok "envdetect.lang-from-locale" || ko "envdetect.lang-from-locale" ""
+  "$HERE/env_detect" nosuch >/dev/null 2>&1; [[ $? -eq 2 ]] && ok "envdetect.unknown-app" || ko "envdetect.unknown-app" "exit code"
+fi
+
+# ------------------------------------------------------------------ mcp-launch
+if sec mcp; then
+  for a in wordcraft gridcraft deckcraft pdfcraft; do
+    if found "$a"; then
+      out=$(CLAUDE_PROJECT_DIR="$WORK" "$HERE/mcp-launch" "$a" --print 2>/dev/null)
+      case $a in
+        wordcraft) [[ $out == *'"--automation-read-root", "'"$WORK"'"'* && $out == *'--automation-write-root'* ]] ;;
+        deckcraft) [[ $out == *'"--automation-read-root", "'"$WORK"'"'* ]] ;;
+        pdfcraft)  [[ $out == *'--compact'* && $out == *"$WORK"* ]] ;;
+        gridcraft) [[ $out == *'"mcp"'* ]] ;;
+      esac && ok "mcp.$a-roots" || ko "mcp.$a-roots" "$out"
+    else sk "mcp.$a-roots" "$a not installed"; fi
+  done
+  if found deckcraft && "$HERE/env_detect" deckcraft | grep -q '"sandboxed": true'; then
+    err=$(CLAUDE_PROJECT_DIR=/tmp OFFICE_WORK_DIR="$WORK/w" "$HERE/mcp-launch" deckcraft --print 2>&1 >/dev/null)
+    [[ $err == *"cannot see /tmp"* && -d $WORK/w ]] && ok "mcp.tmp-falls-back-to-work-dir" || ko "mcp.tmp-falls-back-to-work-dir" "$err"
+  else sk "mcp.tmp-falls-back-to-work-dir" "no sandboxed DeckCraft"; fi
+  "$HERE/mcp-launch" nosuch --print >/dev/null 2>&1; [[ $? -eq 2 ]] && ok "mcp.unknown-app" || ko "mcp.unknown-app" "exit code"
+fi
+
+# ------------------------------------------------------------------ open_guard
+if sec openguard; then
+  G="$HERE/open_guard"; D="$TMP/docs, ñ"; mkdir -p "$D"; f="$D/report v2.docx"; : > "$f"
+  "$G" "$f" >/dev/null; [[ $? -eq 0 ]] && ok "openguard.closed" || ko "openguard.closed" "reported open"
+  : > "$D/.~lock.report v2.docx#"
+  out=$("$G" "$f"); rc=$?; [[ $rc -eq 3 ]] && printf '%s' "$out" | jq_ 'd["open"] and d["locks"]' && ok "openguard.libreoffice-lock" || ko "openguard.libreoffice-lock" "$out"
+  rm -f "$D/.~lock.report v2.docx#"; : > "$D/~\$port v2.docx"
+  "$G" "$f" >/dev/null; [[ $? -eq 3 ]] && ok "openguard.msoffice-lock" || ko "openguard.msoffice-lock" "not detected"
+  rm -f "$D/~\$port v2.docx"
+  sleep 30 < "$f" & hp=$!; sleep 0.3
+  out=$("$G" "$f"); rc=$?; kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
+  [[ $rc -eq 3 ]] && printf '%s' "$out" | jq_ 'any(p["how"]=="open file" for p in d["processes"])' \
+    && ok "openguard.process-holds-file" || ko "openguard.process-holds-file" "$out"
+  bash -c "\"\$1\" \"\$2\" >/dev/null" _ "$G" "$f"; [[ $? -eq 0 ]] && ok "openguard.ignores-own-shell" || ko "openguard.ignores-own-shell" "its own caller was reported"
+  "$G" >/dev/null 2>&1; [[ $? -eq 2 ]] && ok "openguard.usage" || ko "openguard.usage" "exit code"
+fi
+
+# ------------------------------------------------------------------ render (needs a docx: built with pandoc)
+TPL="$WORK/template.docx"; MD="$WORK/sample report.md"
+make_inputs() {
+  [[ -s $TPL ]] && return 0
+  command -v uv >/dev/null || return 1
+  uv run -q --script "$PLUGIN/evals/_inputs/make_template.py" "$TPL" >/dev/null 2>&1 || return 1
+  cat > "$MD" <<'EOF'
+---
+title: Test report
+template-fields:
+  DOCUMENT TITLE: Quarterly test report
+  Author Name: QA Team
+  Version 0.0: Version 1.2
+---
+# First chapter
+Text with accents: canción, pingüino, crème brûlée.
+
+## Sub section
+| A | B |
+|---|---|
+| 1 | 2 |
+
+# Second chapter
+More text.
+EOF
+}
+if sec render; then
+  if make_inputs; then
+    RO="$WORK/render out, ñ"; mkdir -p "$RO"
+    for e in onlyoffice libreoffice artcraft; do
+      case $e in onlyoffice|libreoffice) app=$e;; artcraft) app=wordcraft;; esac
+      if found "$app"; then
+        out=$("$HERE/oo_render" "$TPL" "$RO/r-$e.pdf" --engine "$e" 2>&1)
+        printf '%s' "$out" | jq_ 'd["engine"]=="'"$e"'" and d.get("pages",1)>=1' && [[ -s $RO/r-$e.pdf ]] \
+          && ok "render.$e" || ko "render.$e" "$out"
+      else sk "render.$e" "$app not installed"; fi
+    done
+    [[ -z $(find "$WORK" "$RO" -maxdepth 1 -name '.render-*') ]] && ok "render.cleans-scratch" || ko "render.cleans-scratch" "left .render-*"
+    "$HERE/oo_render" "$TPL" "$TPL" >/dev/null 2>&1; [[ $? -eq 2 ]] && ok "render.refuses-overwrite" || ko "render.refuses-overwrite" ""
+  else sk "render.*" "uv not installed (needed to build the test document)"; fi
+fi
+
+# ------------------------------------------------------------------ fidelity_check
+if sec fidelity; then
+  if make_inputs; then
+    cp "$TPL" "$WORK/same.docx"
+    out=$("$HERE/fidelity_check" "$TPL" "$WORK/same.docx" --no-render); [[ $? -eq 0 && $out == *RESULT_OK* ]] && ok "fidelity.identical" || ko "fidelity.identical" "$out"
+    if command -v pandoc >/dev/null; then
+      pandoc "$MD" -o "$WORK/plain.docx"
+      out=$("$HERE/fidelity_check" "$TPL" "$WORK/plain.docx" --no-render); rc=$?
+      [[ $rc -eq 1 ]] && printf '%s' "$out" | jq_ '"headers" in d["lost"] and "fields" in d["lost"]' \
+        && ok "fidelity.detects-loss" || ko "fidelity.detects-loss" "$out"
+    else sk "fidelity.detects-loss" "pandoc not installed"; fi
+    if found libreoffice; then
+      L="$WORK/lo round trip"; "$PLUGIN/evals/_inputs/generate.sh" office-convert-fidelity-libreoffice-aptos "$L" >/dev/null 2>&1
+      out=$("$HERE/fidelity_check" "$L/proposal.docx" "$L/proposal-edited.docx" --no-render)
+      printf '%s' "$out" | jq_ 'd["text_kept"]==1.0 and "toc_titles_inside_page_fields" in d["lost"] and "compat_mode" in d["lost"] and "comments" not in d["lost"]' \
+        && ok "fidelity.libreoffice-structure" || ko "fidelity.libreoffice-structure" "$out"
+    else sk "fidelity.libreoffice-structure" "LibreOffice not installed"; fi
+    # a result with no compatibility mode at all opens in Word as an old document
+    python3 - "$TPL" "$WORK/nocompat.docx" <<'PY'
+import re, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zi, zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as zo:
+    for it in zi.infolist():
+        d = zi.read(it.filename)
+        if it.filename == "word/settings.xml":
+            d = re.sub(rb'<w:compatSetting w:name="compatibilityMode"[^>]*/>', b"", d)
+        zo.writestr(it, d)
+PY
+    out=$("$HERE/fidelity_check" "$TPL" "$WORK/nocompat.docx" --no-render)
+    printf '%s' "$out" | jq_ '"compat_mode" in d["lost"]' && ok "fidelity.compat-mode-missing" || ko "fidelity.compat-mode-missing" "$out"
+  else sk "fidelity.*" "uv not installed"; fi
+fi
+
+# ------------------------------------------------------------------ md2docx (pandoc + template composition)
+if sec md2docx; then
+  if make_inputs && command -v pandoc >/dev/null; then
+    out=$(uv run -q --script "$SK/office-convert/scripts/md2docx.py" "$MD" "$TPL" -o "$WORK/out report.docx" 2>&1); rc=$?
+    if [[ $rc -eq 0 ]] && printf '%s' "$out" | jq_ 'd["toc"]=="rebuilt" and d["placeholders"]["DOCUMENT TITLE"]==1 and d["headings"]==3 and d["tables_styled"]==1'; then
+      ok "md2docx.cover-toc-tables"
+    else ko "md2docx.cover-toc-tables" "$(printf '%s' "$out" | tail -3)"; fi
+    if printf '%s' "$out" | jq_ 'd.get("toc_pages_found","").split("/")[0]==d.get("toc_pages_found","").split("/")[-1]!=""'; then
+      ok "md2docx.toc-page-numbers"
+    else sk "md2docx.toc-page-numbers" "no render engine found page numbers"; fi
+    x=$(python3 -c 'import zipfile,sys;print(zipfile.ZipFile(sys.argv[1]).read("word/document.xml").decode())' "$WORK/out report.docx")
+    [[ $x == *"Quarterly test report"* && $x != *"DOCUMENT TITLE"* && $x == *"Example Corp - www.example.com"* && $x != *"Sample body text"* ]] \
+      && ok "md2docx.keeps-cover-and-back-drops-sample-body" || ko "md2docx.keeps-cover-and-back-drops-sample-body" "content check failed"
+    [[ $x != *"<w:t>Test report</w:t>"* ]] && ok "md2docx.no-front-matter-in-body" || ko "md2docx.no-front-matter-in-body" "title repeated"
+    # every field that begins also ends (regression: the rebuilt TOC lost its closing run, so the
+    # TOC field swallowed the body)
+    b=$(grep -o 'fldCharType="begin"' <<< "$x" | wc -l); e=$(grep -o 'fldCharType="end"' <<< "$x" | wc -l)
+    [[ $b -gt 0 && $b -eq $e ]] && ok "md2docx.fields-closed" || ko "md2docx.fields-closed" "begin=$b end=$e"
+    # the back cover keeps its own page (regression: the plain page break before it was dropped
+    # with the sample body); body text survives the render
+    if command -v pdftotext >/dev/null && "$HERE/oo_render" "$WORK/out report.docx" "$WORK/out.pdf" >/dev/null 2>&1; then
+      last=$(pdftotext "$WORK/out.pdf" - 2>/dev/null | awk 'BEGIN{RS="\f"} NF{p=$0} END{print p}')
+      [[ $last == *"Example Corp - www.example.com"* && $last != *"Second chapter"* ]] \
+        && ok "md2docx.back-cover-own-page" || ko "md2docx.back-cover-own-page" "$(printf '%s' "$last" | tr '\n' ' ' | head -c 200)"
+      pdftotext "$WORK/out.pdf" - 2>/dev/null | python3 -c 'import sys,unicodedata as u; t="".join(c for c in u.normalize("NFD",sys.stdin.read()) if not u.combining(c)); sys.exit(0 if "cancion, pinguino" in t else 1)' \
+        && ok "md2docx.render-text" || ko "md2docx.render-text" "body text missing in render"
+    else sk "md2docx.back-cover-own-page" "no render engine or pdftotext"; fi
+    cp "$TPL" "$WORK/t.dotx"
+    python3 - "$WORK/t.dotx" <<'PY'
+import sys, zipfile, shutil
+src = sys.argv[1]; tmp = src + ".tmp"
+with zipfile.ZipFile(src) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+    for it in zi.infolist():
+        d = zi.read(it.filename)
+        if it.filename == "[Content_Types].xml":
+            d = d.replace(b"wordprocessingml.document.main+xml", b"wordprocessingml.template.main+xml")
+        zo.writestr(it, d)
+shutil.move(tmp, src)
+PY
+    out=$(uv run -q --script "$SK/office-convert/scripts/md2docx.py" "$MD" "$WORK/t.dotx" -o "$WORK/from-dotx.docx" --render-cmd true 2>&1)
+    ct=$(python3 -c 'import zipfile,sys;print(zipfile.ZipFile(sys.argv[1]).read("[Content_Types].xml").decode())' "$WORK/from-dotx.docx" 2>/dev/null)
+    [[ $ct == *"document.main+xml"* && $ct != *"template.main+xml"* ]] && ok "md2docx.dotx-template" || ko "md2docx.dotx-template" "$(printf '%s' "$out" | tail -2)"
+  else sk "md2docx.*" "uv or pandoc not installed"; fi
+fi
+
+# ------------------------------------------------------------------ fonts, garbled renders, field results
+if sec fonts; then
+  if command -v uv >/dev/null; then
+    uv run -q --with "python-docx>=1.1,<2" python3 - "$WORK" <<'PY' >/dev/null 2>&1
+import sys
+from docx import Document
+d = Document(); r = d.add_paragraph().add_run("hola mundo"); r.font.name = "Imaginary Font Zz"; d.save(sys.argv[1] + "/nofont.docx")
+d = Document()
+for f in ("Aptos", "Aptos Serif", "Calibri", "Cambria"):
+    r = d.add_paragraph().add_run(f"{f} cancion pinguino"); r.font.name = f
+d.save(sys.argv[1] + "/msfonts.docx")
+for f in ("Aptos", "Cambria"):
+    d = Document()
+    for t in ("Pingüino, cigüeña, ÑANDÚ, España, Çàlia, ÜBER, «comillas», ¿pregunta? ¡exclamación!",
+              "Configuración de señales en Cataluña: pequeña mejoría y acentuación correcta."):
+        r = d.add_paragraph().add_run(t); r.font.name = f
+    d.save(sys.argv[1] + f"/accents-{f}.docx")
+PY
+    out=$("$HERE/fidelity_check" "$WORK/nofont.docx" "$WORK/nofont.docx" --no-render)
+    printf '%s' "$out" | jq_ '"Imaginary Font Zz" in d.get("fonts_missing",[])' && ok "fonts.missing-reported" || ko "fonts.missing-reported" "$out"
+    # a refreshed DATE field is not lost text
+    python3 - "$TPL" "$WORK/refreshed.docx" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zi, zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as zo:
+    for it in zi.infolist():
+        d = zi.read(it.filename)
+        if it.filename == "word/document.xml":
+            d = d.replace(b"1 January 2000", b"6 December 2026")
+        zo.writestr(it, d)
+PY
+    out=$("$HERE/fidelity_check" "$TPL" "$WORK/refreshed.docx" --no-render); rc=$?
+    [[ $rc -eq 0 ]] && printf '%s' "$out" | jq_ 'd["text_kept"]==1.0' && ok "fonts.field-results-not-text" || ko "fonts.field-results-not-text" "$out"
+    if found onlyoffice && [[ $(fc-list : family | grep -ci '^aptos') -gt 0 ]]; then
+      out=$("$HERE/oo_render" "$WORK/msfonts.docx" "$WORK/msfonts.pdf" 2>&1)
+      printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.9' && ok "fonts.render-never-garbled" || ko "fonts.render-never-garbled" "$out"
+    else sk "fonts.render-never-garbled" "needs OnlyOffice and the Aptos fonts"; fi
+    # Spanish accents: with Aptos the PDF text keeps them; with Cambria the page is right but the
+    # text layer loses them in every engine, and oo_render says so
+    if [[ $(fc-list : family | grep -ci '^Aptos') -gt 0 ]]; then
+      out=$("$HERE/oo_render" "$WORK/accents-Aptos.docx" "$WORK/accents-Aptos.pdf" 2>&1)
+      printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.98 and not d.get("accents_lost")' && ok "fonts.accents-kept" || ko "fonts.accents-kept" "$out"
+    else sk "fonts.accents-kept" "needs the Aptos fonts"; fi
+    if [[ $(fc-list : family | grep -ci '^Cambria') -gt 0 ]]; then
+      out=$("$HERE/oo_render" "$WORK/accents-Cambria.docx" "$WORK/accents-Cambria.pdf" 2>&1)
+      if found libreoffice; then
+        printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.98 and not d.get("accents_lost")' \
+          && ok "fonts.accents-fixed" || ko "fonts.accents-fixed" "$out"
+      else sk "fonts.accents-fixed" "needs LibreOffice"; fi
+      if found onlyoffice; then
+        out=$("$HERE/oo_render" "$WORK/accents-Cambria.docx" "$WORK/accents-Cambria-oo.pdf" --engine onlyoffice 2>&1)
+        printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.98 or (d.get("accents_lost") and "accents" in d.get("warning",""))' \
+          && ok "fonts.accents-lost-reported" || ko "fonts.accents-lost-reported" "$out"
+      else sk "fonts.accents-lost-reported" "needs OnlyOffice"; fi
+    else sk "fonts.accents-*" "needs the Cambria font"; fi
+  else sk "fonts.*" "uv not installed"; fi
+fi
+
+# ------------------------------------------------------------------ md2docx with a Microsoft 365-style template
+if sec md2docx; then
+  if command -v uv >/dev/null && command -v pandoc >/dev/null; then
+    M="$WORK/modern"; mkdir -p "$M"
+    "$PLUGIN/evals/_inputs/generate.sh" office-convert-long-numbered-template "$M" >/dev/null 2>&1
+    out=$(uv run -q --script "$SK/office-convert/scripts/md2docx.py" "$M/auditoria-seguridad.md" "$M/plantilla-o365.dotx" \
+          -o "$M/out.docx" --lang es-ES 2>&1)
+    if printf '%s' "$out" | jq_ 'd["toc"]=="rebuilt" and d["toc_pages_found"].split("/")[0]==d["toc_pages_found"].split("/")[1] and "FirstParagraph" in d.get("styles_added",[]) and d.get("fixed_zoom") and 15<=d["pages"]<=35'; then
+      ok "md2docx.numbered-headings-long-toc"
+    else ko "md2docx.numbered-headings-long-toc" "$(printf '%s' "$out" | tail -1 | head -c 300)"; fi
+    # an independent render agrees with every TOC page number (regression: a TOC that grows by a
+    # page when the numbers are written pushed the body down; repeated subheadings matched early)
+    if "$HERE/oo_render" "$M/out.docx" "$M/check.pdf" >/dev/null 2>&1; then
+      bad=$(python3 - "$M/check.pdf" <<'PY'
+import re, subprocess, sys
+pages = subprocess.run(["pdftotext", "-layout", sys.argv[1], "-"], capture_output=True, text=True).stdout.split("\f")
+toc = "\n".join(pages[1:5])
+ent = re.findall(r"^\s*(\d+(?:\.\d+)?)\s+(.+?)\s*\.{3,}\s*(\d+)\s*$", toc, re.M)
+bad = [n for n, t, pg in ent if next((i + 1 for i, p in enumerate(pages) if i >= 2
+       and re.search(rf"^\s*{re.escape(n)}\s+{re.escape(t.strip())}\s*$", p, re.M) and not re.search(r"\.{5,}", p)), None) != int(pg)]
+print(f"{len(bad)}/{len(ent)}" if ent else "no-entries")
+PY
+)
+      [[ $bad == 0/* ]] && ok "md2docx.toc-matches-render" || ko "md2docx.toc-matches-render" "mismatches $bad"
+    else sk "md2docx.toc-matches-render" "no render engine"; fi
+    x=$(python3 -c 'import zipfile,sys;print(zipfile.ZipFile(sys.argv[1]).read("word/document.xml").decode())' "$M/out.docx")
+    # month name in Spanish whatever today is (the template's picture is "d MMMM yyyy")
+    printf '%s' "$x" | grep -qiE 'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre' && ok "md2docx.lang-date" || ko "md2docx.lang-date" "date not in Spanish"
+  else sk "md2docx.numbered-headings-long-toc" "uv or pandoc not installed"; fi
+fi
+
+# ------------------------------------------------------------------ word: docx_ops.py (minimal XML edits)
+if sec word; then
+  if command -v uv >/dev/null && make_inputs; then
+    OPS=(uv run -q --script "$SK/word/scripts/docx_ops.py")
+    W="$WORK/word"; mkdir -p "$W"
+    uv run -q --with "python-docx>=1.1,<2" python3 - "$W/bold.docx" <<'PY' >/dev/null 2>&1
+import sys
+from docx import Document
+d = Document(); p = d.add_paragraph("The supplier will deliver the ")
+p.add_run("draft report").bold = True; p.add_run(" before 15 March.")
+d.add_paragraph("Payment within 30 day.")
+d.save(sys.argv[1])
+PY
+    same() { python3 -c 'import zipfile,sys;a,b=zipfile.ZipFile(sys.argv[1]),zipfile.ZipFile(sys.argv[2]);sys.exit(0 if all(a.read(n)==b.read(n) for n in a.namelist()) else 1)' "$1" "$2"; }
+    # an unchanged export/import gives back the same package, byte for byte
+    "${OPS[@]}" export "$TPL" -o "$W/seg.json" >/dev/null && "${OPS[@]}" import "$TPL" "$W/seg.json" -o "$W/same.docx" >/dev/null \
+      && same "$TPL" "$W/same.docx" && ok "word.roundtrip-identical" || ko "word.roundtrip-identical" "package changed"
+    # tracked edit: only the differing word changes, keeps its bold, and loses nothing
+    printf '%s' '[{"find":"the draft report before","replace":"the final report before","comment":"Agreed in the kickoff."},{"find":"30 day","replace":"30 days"}]' > "$W/e.json"
+    out=$("${OPS[@]}" edit "$W/bold.docx" "$W/e.json" -o "$W/bold-rev.docx" --track --author "QA" 2>/dev/null)
+    x=$(unzip -p "$W/bold-rev.docx" word/document.xml)
+    if printf '%s' "$out" | jq_ 'd["applied"]==2 and d["comments_added"]==1' && [[ $x == *'<w:delText>draft</w:delText>'* ]] \
+       && python3 -c 'import re,sys;x=sys.argv[1];sys.exit(0 if re.search(r"<w:ins [^>]*><w:r><w:rPr><w:b/></w:rPr><w:t[^>]*>final</w:t>",x) else 1)' "$x"; then
+      ok "word.tracked-edit-minimal"
+    else ko "word.tracked-edit-minimal" "$(printf '%s' "$out" | tail -1 | head -c 300)"; fi
+    out=$("$HERE/fidelity_check" "$W/bold.docx" "$W/bold-rev.docx" --no-render)
+    printf '%s' "$out" | jq_ 'not d["lost"] and d["text_kept"]==1.0' && ok "fidelity.tracked-edits-not-lost" || ko "fidelity.tracked-edits-not-lost" "$out"
+    # field results (TOC entries) are not editable text: "Introduction" matches the heading only
+    printf '%s' '[{"find":"Introduction","replace":"Overview"}]' > "$W/e2.json"
+    out=$("${OPS[@]}" edit "$TPL" "$W/e2.json" -o "$W/tpl-rev.docx" 2>/dev/null)
+    printf '%s' "$out" | jq_ 'd["applied"]==1 and not d["problems"]' && ok "word.skips-field-results" || ko "word.skips-field-results" "$out"
+    out=$("${OPS[@]}" edit "$TPL" "$W/e2.json" -o "$TPL" 2>/dev/null); [[ $? -ne 0 && $out == *"never write over"* ]] \
+      && ok "word.never-overwrites-input" || ko "word.never-overwrites-input" "$out"
+    # translation: the [[n]] pair moves with the words and keeps their format
+    "${OPS[@]}" export "$W/bold.docx" -o "$W/s.json" >/dev/null
+    python3 - "$W/s.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for s in d["segments"]:
+    if "[[1]]" in s["text"]:
+        s["text"] = "El proveedor entregará el [[1]]informe preliminar[[/1]] antes del 15 de marzo."
+json.dump(d, open(sys.argv[1], "w"), ensure_ascii=False)
+PY
+    "${OPS[@]}" import "$W/bold.docx" "$W/s.json" -o "$W/bold-es.docx" >/dev/null
+    x=$(unzip -p "$W/bold-es.docx" word/document.xml)
+    [[ $x == *'<w:b/></w:rPr><w:t xml:space="preserve">informe preliminar</w:t>'* && $x == *'entregará el '* ]] \
+      && ok "word.translate-keeps-format" || ko "word.translate-keeps-format" "bold not on the moved words"
+    out=$("$HERE/fidelity_check" "$W/bold.docx" "$W/bold-es.docx" --no-render --text-changed)
+    printf '%s' "$out" | jq_ 'not d["lost"]' && ok "fidelity.text-changed" || ko "fidelity.text-changed" "$out"
+    # numbers with separators are one token: only the figure changes, not "400"
+    printf '%s' '[{"find":"Total 8.400 euros","replace":"Total 8.900 euros"}]' > "$W/e3.json"
+    uv run -q --with "python-docx>=1.1,<2" python3 - "$W/n.docx" <<'PY2' >/dev/null 2>&1
+import sys
+from docx import Document
+d = Document(); d.add_paragraph("Total 8.400 euros"); d.save(sys.argv[1])
+PY2
+    "${OPS[@]}" edit "$W/n.docx" "$W/e3.json" -o "$W/n-rev.docx" --track >/dev/null 2>&1
+    x=$(unzip -p "$W/n-rev.docx" word/document.xml)
+    [[ $x == *'<w:delText xml:space="preserve">8.400</w:delText>'* || $x == *'<w:delText>8.400</w:delText>'* ]] \
+      && ok "word.numbers-whole" || ko "word.numbers-whole" "the figure was split"
+    # diff: a redline that accepts to v2 and rejects to v1; one changed cell is one change
+    uv run -q --with "python-docx>=1.1,<2" python3 - "$W/v1.docx" "$W/v2.docx" <<'PY2' >/dev/null 2>&1
+import sys
+from docx import Document
+for path, v2 in ((sys.argv[1], False), (sys.argv[2], True)):
+    d = Document(); d.add_paragraph("Intro that stays.")
+    if not v2: d.add_paragraph("A paragraph that goes away.")
+    d.add_paragraph("Total: 8.900 euros" if v2 else "Total: 8.400 euros")
+    if v2: d.add_paragraph("A new paragraph.")
+    t = d.add_table(rows=0, cols=2)
+    for a, b in ([("Item", "Price"), ("Switches", "5.500"), ("AP", "1.600"), ("Guest Wi-Fi", "500")] if v2 else
+                 [("Item", "Price"), ("Switches", "5.000"), ("AP", "1.600"), ("Cabling", "800")]):
+        c = t.add_row().cells; c[0].text = a; c[1].text = b
+    d.add_paragraph("Valid 30 days."); d.save(path)
+PY2
+    out=$("${OPS[@]}" diff "$W/v1.docx" "$W/v2.docx" -o "$W/cmp.docx" --author QA 2>/dev/null)
+    printf '%s' "$out" | jq_ 'd["verified"]["accept_all_gives_new"] and d["verified"]["reject_all_gives_old"]' \
+      && ok "word.diff-accept-reject" || ko "word.diff-accept-reject" "$(printf '%s' "$out" | tail -1 | head -c 300)"
+    d=$("${OPS[@]}" dump "$W/cmp.docx" --json 2>/dev/null)
+    printf '%s' "$d" | python3 -c '
+import json,sys; s=sys.stdin.read(); d=json.loads(s[:s.rindex("RESULT_")]); c=[(x["type"],x["text"]) for x in d["tracked_changes"]]
+need=[("del","8.400"),("ins","8.900"),("del","5.000"),("ins","5.500"),("del","A paragraph that goes away.")]
+sys.exit(0 if all(n in c for n in need) and ("del","AP") not in c and ("del","Item") not in c else 1)' \
+      && ok "word.diff-minimal" || ko "word.diff-minimal" "whole table or paragraph replaced"
+    out=$("${OPS[@]}" diff "$W/v1.docx" "$W/v2.docx" -o "$W/v2.docx" 2>/dev/null); [[ $? -ne 0 && $out == *"never write over"* ]] \
+      && ok "word.diff-never-overwrites" || ko "word.diff-never-overwrites" "$out"
+    # translation: TOC entries take the translated headings ($TPL has a TOC over "Introduction")
+    "${OPS[@]}" export "$TPL" -o "$W/t.json" >/dev/null
+    python3 - "$W/t.json" <<'PY2'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for s in d["segments"]:
+    if s["text"] == "Introduction":
+        s["text"] = "Introducción"
+json.dump(d, open(sys.argv[1], "w"), ensure_ascii=False)
+PY2
+    out=$("${OPS[@]}" import "$TPL" "$W/t.json" -o "$W/tpl-es.docx" 2>/dev/null)
+    printf '%s' "$out" | jq_ 'd.get("toc_and_ref_entries_updated", 0) >= 1' && ok "word.translate-toc-entries" || ko "word.translate-toc-entries" "$out"
+  else sk "word.*" "uv not installed"; fi
+fi
+
+# ------------------------------------------------------------------ slides: pptx_ops, md2deck, pptx_fix
+if sec slides; then
+  if command -v uv >/dev/null; then
+    S="$WORK/slides"; mkdir -p "$S"
+    POPS=(uv run -q --script "$SK/slides/scripts/pptx_ops.py")
+    uv run -q --with "python-pptx>=1,<2" python3 - "$S/in.pptx" <<'PY2' >/dev/null 2>&1
+import sys
+from pptx import Presentation
+p = Presentation()
+s = p.slides.add_slide(p.slide_layouts[1])
+s.shapes.title.text = "Plan 2025"
+para = s.placeholders[1].text_frame.paragraphs[0]
+para.add_run().text = "Bud"; r = para.add_run(); r.text = "get 2025"; r.font.bold = True
+s.notes_slide.notes_text_frame.text = "Mention the 2025 budget."
+p.slides.add_slide(p.slide_layouts[5]).shapes.title.text = "Untouched"
+p.save(sys.argv[1])
+PY2
+    if [[ -f $S/in.pptx ]]; then
+      out=$("${POPS[@]}" dump "$S/in.pptx" --json 2>&1)
+      printf '%s' "$out" | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[:t.rindex("RESULT_OK")]); s=d["slides"][0]; sys.exit(0 if s["title"]=="Plan 2025" and "Budget 2025" in json.dumps(s["shapes"]) and "2025 budget" in s["notes"] else 1)' \
+        && ok "slides.dump" || ko "slides.dump" "$(printf '%s' "$out" | tail -c 300)"
+      echo '[{"find":"Budget 2025","replace":"Budget 2026"},{"find":"2025 budget","replace":"2026 budget"}]' > "$S/e.json"
+      out=$("${POPS[@]}" edit "$S/in.pptx" "$S/e.json" -o "$S/out.pptx" 2>/dev/null)
+      printf '%s' "$out" | jq_ 'd["applied"]==2 and not d["problems"]' \
+        && python3 - "$S/in.pptx" "$S/out.pptx" <<'PY2' && ok "slides.edit-minimal" || ko "slides.edit-minimal" "$out"
+import sys, zipfile
+a, b = zipfile.ZipFile(sys.argv[1]), zipfile.ZipFile(sys.argv[2])
+diff = sorted(n for n in a.namelist() if a.read(n) != b.read(n))
+x = b.read("ppt/slides/slide1.xml").decode()
+ok = diff == ["ppt/notesSlides/notesSlide1.xml", "ppt/slides/slide1.xml"] and "get 2026" in x and "<a:t>Bud</a:t>" in x
+sys.exit(0 if ok else 1)
+PY2
+      echo '[{"find":"Budget 2025","replace":"Budget 2026"},{"find":"get 2025","replace":"get 2026"}]' > "$S/e2.json"
+      out=$("${POPS[@]}" edit "$S/in.pptx" "$S/e2.json" -o "$S/out2.pptx" 2>/dev/null)
+      printf '%s' "$out" | jq_ 'not d["problems"] and d["applied"]==1' && ok "slides.edit-overlapping-edits-not-an-error" || ko "slides.edit-overlapping-edits-not-an-error" "$out"
+      out=$("${POPS[@]}" edit "$S/in.pptx" "$S/e.json" -o "$S/in.pptx" 2>&1)
+      [[ $out == *RESULT_ERROR* ]] && ok "slides.edit-never-overwrites" || ko "slides.edit-never-overwrites" "$out"
+    else ko "slides.inputs" "python-pptx deck not built"; fi
+    if found deckcraft && command -v pandoc >/dev/null; then
+      cat > "$S/logo.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120"><rect x="10" y="10" width="180" height="100" rx="16" fill="#1f6feb"/><circle cx="100" cy="60" r="30" fill="#ffd33d"/></svg>
+SVG
+      cat > "$S/deck.md" <<'MD'
+---
+title: Selftest deck
+lang: en-GB
+transition: fade
+---
+
+# Part one
+
+## Points {.incremental}
+- First **point**
+- Second point
+![Logo](logo.svg)
+
+::: notes
+Speaker notes here.
+:::
+
+## Cost
+```chart
+type: column
+categories: [A, B]
+series: {Euros: [3000, 5000]}
+```
+
+## Table
+| Item | Cost |
+|---|---|
+| A | 3 |
+
+## Steps
+```diagram
+kind: process
+items: [One, Two, Three]
+```
+
+## Timeline
+```diagram
+kind: timeline
+items: [March, April, May]
+```
+
+## Cycle
+```diagram
+kind: cycle
+items: [Plan, Do, Check, Act]
+```
+
+## Figures
+```diagram
+kind: stats
+items:
+  - "99 %": uptime
+  - "18 → 11": servers
+```
+MD
+      out=$(cd "$S" && uv run -q --script "$SK/slides/scripts/md2deck.py" deck.md -o "$S/deck.pptx" --template none 2>&1)
+      if printf '%s' "$out" | tail -1 | grep -q '^RESULT_OK'; then
+        ok "slides.md2deck-builds"
+        printf '%s' "$out" | jq_ 'd["diagrams"]==4 and d["fixed"].get("chart_number_format")==1 and d["fixed"].get("chart_text_size")==1' \
+          && ok "slides.md2deck-every-diagram-kind-and-readable-chart" || ko "slides.md2deck-every-diagram-kind-and-readable-chart" "$(printf '%s' "$out" | tail -c 300)"
+        out2=$(uv run -q --script "$SK/slides/scripts/pptx_fix.py" "$S/deck.pptx" --check 2>&1)
+        printf '%s' "$out2" | jq_ 'not d["would_fix"]' && ok "slides.md2deck-clean-for-powerpoint" || ko "slides.md2deck-clean-for-powerpoint" "$out2"
+        python3 - "$S/deck.pptx" <<'PY2' && ok "slides.md2deck-content" || ko "slides.md2deck-content" "missing notes, chart workbook, svg fallback or transition"
+import re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); n = z.namelist()
+xml = "".join(z.read(x).decode("utf-8", "replace") for x in n if x.startswith("ppt/slides/slide") and x.endswith(".xml"))
+notes = "".join(z.read(x).decode("utf-8", "replace") for x in n if x.startswith("ppt/notesSlides/"))
+ok = ("Speaker notes here." in notes and any(x.startswith("ppt/embeddings/") and x.endswith(".xlsx") for x in n)
+      and "svgBlip" in xml and "<p:transition" in xml and "Chart Title" not in "".join(z.read(x).decode() for x in n if x.startswith("ppt/charts/chart")))
+sys.exit(0 if ok else 1)
+PY2
+      else ko "slides.md2deck-builds" "$(printf '%s' "$out" | tail -c 400)"; fi
+    else sk "slides.md2deck-*" "DeckCraft or pandoc not installed"; fi
+  else sk "slides.*" "uv not installed"; fi
+fi
+
+# ------------------------------------------------------------------ sheets: xlsx_ops, xlsx_build, tables_extract
+if sec sheets; then
+  if command -v uv >/dev/null; then
+    X="$WORK/sheets"; mkdir -p "$X"
+    XOPS=(uv run -q --script "$SK/sheets/scripts/xlsx_ops.py")
+    uv run -q --with "openpyxl>=3.1,<4" python3 - "$X/in.xlsx" <<'PY2' >/dev/null 2>&1
+import sys
+from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
+from openpyxl.workbook.defined_name import DefinedName
+wb = Workbook(); ws = wb.active; ws.title = "Data"
+ws.append(["Item", "Units", "Price", "Amount"])
+for r in (["A", 10, 2.5], ["B", 4, 10], ["C", 7, 3.2]):
+    ws.append(r + [f"=B{ws.max_row + 1}*C{ws.max_row + 1}"])
+ws["D5"] = "=SUM(D2:D4)"; ws["E5"] = "=D5*(1+VAT)"
+ch = BarChart(); ch.add_data(Reference(ws, min_col=2, min_row=1, max_row=4), titles_from_data=True); ws.add_chart(ch, "G2")
+s2 = wb.create_sheet("Hidden"); s2["A1"] = "Note 2025"; s2.sheet_state = "hidden"
+wb.defined_names["VAT"] = DefinedName("VAT", attr_text="0.21")
+wb.save(sys.argv[1])
+PY2
+    if [[ -f $X/in.xlsx ]]; then
+      out=$("${XOPS[@]}" dump "$X/in.xlsx" --json 2>&1)
+      printf '%s' "$out" | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[:t.rindex("RESULT_OK")]); s=d["sheets"]; c={x["cell"]:x for x in s[0]["cells"]}; sys.exit(0 if c["D5"]["formula"]=="=SUM(D2:D4)" and s[0].get("charts")==1 and s[1]["state"]=="hidden" and d["defined_names"][0]["name"]=="VAT" else 1)' \
+        && ok "sheets.dump" || ko "sheets.dump" "$(printf '%s' "$out" | tail -c 300)"
+      printf '[{"sheet":"Data","cell":"B3","value":40},{"sheet":"Data","cell":"A6","value":"New"},{"sheet":"Data","cell":"D6","formula":"=ROUND(D5/3,2)"},{"find":"2025","replace":"2026"}]' > "$X/e.json"
+      out=$("${XOPS[@]}" set "$X/in.xlsx" "$X/e.json" -o "$X/out.xlsx" --no-recalc 2>&1)
+      printf '%s' "$out" | jq_ 'd["applied"]==4 and not d["problems"]' \
+        && python3 - "$X/in.xlsx" "$X/out.xlsx" <<'PY2' && ok "sheets.set-minimal" || ko "sheets.set-minimal" "$out"
+import sys, zipfile
+a, b = zipfile.ZipFile(sys.argv[1]), zipfile.ZipFile(sys.argv[2])
+same = [n for n in a.namelist() if n.startswith(("xl/charts/", "xl/drawings/", "xl/styles", "xl/theme/")) and a.read(n) != b.read(n)]
+wb = b.read("xl/workbook.xml").decode()
+sys.exit(0 if not same and 'fullCalcOnLoad="1"' in wb and "ROUND(D5/3,2)" in b.read("xl/worksheets/sheet1.xml").decode() else 1)
+PY2
+      out=$("${XOPS[@]}" set "$X/in.xlsx" "$X/e.json" -o "$X/in.xlsx" 2>&1)
+      [[ $out == *RESULT_ERROR* ]] && ok "sheets.set-never-overwrites" || ko "sheets.set-never-overwrites" "$out"
+      if found gridcraft; then
+        out=$("${XOPS[@]}" recalc "$X/out.xlsx" -o "$X/rc.xlsx" 2>&1)
+        printf '%s' "$out" | jq_ 'not d["formula_errors"]' && "${XOPS[@]}" dump "$X/rc.xlsx" --json 2>/dev/null \
+          | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.loads(t[:t.rindex("RESULT_OK")]); c={x["cell"]:x["value"] for x in d["sheets"][0]["cells"]}; sys.exit(0 if c["D3"]==400 and abs(c["E5"]-541.354)<1e-6 and c["D6"]==149.13 else 1)' \
+          && ok "sheets.recalc-stores-results" || ko "sheets.recalc-stores-results" "$(printf '%s' "$out" | tail -c 300)"
+        printf '[{"sheet":"Data","cell":"F2","formula":"=1/0"}]' > "$X/e2.json"
+        out=$("${XOPS[@]}" set "$X/in.xlsx" "$X/e2.json" -o "$X/err.xlsx" 2>&1)
+        printf '%s' "$out" | jq_ 'd["formula_errors"][0]["error"]=="#DIV/0!"' && ok "sheets.set-reports-formula-errors" || ko "sheets.set-reports-formula-errors" "$out"
+        cat > "$X/spec.yaml" <<'YML'
+names: {VAT: "=Settings!$B$1"}
+sheets:
+  - name: Sales
+    rows:
+      - [Month, Units, Revenue]
+      - [2026-01-31, 120, "=B2*9.5*(1+VAT)"]
+      - [2026-02-28, 95, "=B3*9.5*(1+VAT)"]
+      - [Total, "=SUM(B2:B3)", "=SUM(C2:C3)"]
+    total_row: true
+    table: {name: Sales}
+    columns: {A: {format: "mmm yyyy"}, C: {format: "#,##0.00"}}
+    freeze: true
+    charts: [{range: "A1:B3", type: column, title: Units}]
+  - name: Settings
+    rows: [[VAT, 0.21]]
+    header: false
+YML
+        out=$(uv run -q --script "$SK/sheets/scripts/xlsx_build.py" "$X/spec.yaml" -o "$X/built.xlsx" 2>&1)
+        printf '%s' "$out" | jq_ 'd["formulas"]==4 and not d["formula_errors"] and not d["formulas_without_result"]' \
+          && python3 - "$X/built.xlsx" <<'PY2' && ok "sheets.build" || ko "sheets.build" "$(printf '%s' "$out" | tail -c 300)"
+import re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); n = z.namelist()
+chart = z.read(next(x for x in n if x.startswith("xl/charts/chart"))).decode()
+table = z.read(next(x for x in n if x.startswith("xl/tables/"))).decode()
+wb = z.read("xl/workbook.xml").decode()
+ok = '<c:style val="2"/>' in chart and "<c:cat>" in chart and chart.count("<c:ser>") == 1 \
+     and 'ref="A1:C3"' in table and "VAT" in wb and '<c:min val="0.0"/>' in chart and "<c:legend>" not in chart
+sys.exit(0 if ok else 1)
+PY2
+        printf 'sheets:\n  - name: T\n    rows:\n      - [Item, Amount]\n      - [Cloud, AWS, 3150]\n' > "$X/wide.yaml"
+        out=$(uv run -q --script "$SK/sheets/scripts/xlsx_build.py" "$X/wide.yaml" -o "$X/wide.xlsx" 2>&1)
+        printf '%s' "$out" | jq_ '"row 2 has 3 cells" in " ".join(d["notes"])' && ok "sheets.build-warns-wide-row" || ko "sheets.build-warns-wide-row" "$out"
+        if found onlyoffice && command -v pdftoppm >/dev/null; then
+          out=$("$HERE/oo_render" "$X/built.xlsx" "$X/built.pdf" --engine onlyoffice 2>&1)
+          pdftotext "$X/built.pdf" - 2>/dev/null | grep -q VAT && ok "sheets.render-every-sheet" || ko "sheets.render-every-sheet" "second sheet missing: $out"
+          out=$("${XOPS[@]}" preview "$X/built.xlsx" "$X/p.png" 2>&1)
+          printf '%s' "$out" | jq_ 'd["pages"]>=2' && [[ -s $X/p.png ]] && ok "sheets.preview" || ko "sheets.preview" "$out"
+        else sk "sheets.render-every-sheet" "ONLYOFFICE or pdftoppm not installed"; fi
+      else sk "sheets.recalc/build" "GridCraft not installed"; fi
+    else ko "sheets.inputs" "openpyxl workbook not built"; fi
+    printf 'Code;Date;Amount;Margin;Units\n00123;31/01/2026;1.234,56 \xe2\x82\xac;12,5 %%;1.200\nES-7;28/02/2026;(1.500,25) \xe2\x82\xac;-3,2 %%;950\n' > "$X/t.csv"
+    out=$(uv run -q --script "$SK/sheets/scripts/tables_extract.py" "$X/t.csv" -o "$X/t.json" 2>&1)
+    python3 - "$X/t.json" <<'PY2' && ok "sheets.extract-locale-numbers" || ko "sheets.extract-locale-numbers" "$out"
+import json, sys
+s = json.load(open(sys.argv[1]))["sheets"][0]; r = s["rows"]
+ok = r[1] == ["00123", "2026-01-31", 1234.56, 0.125, 1200] and r[2][0] == "ES-7" and r[2][2] == -1500.25 \
+     and s["columns"]["D"]["format"] == "0.0%" and s["columns"]["C"]["format"].startswith("#,##0.00")
+sys.exit(0 if ok else 1)
+PY2
+  else sk "sheets.*" "uv not installed"; fi
+fi
+
+# ------------------------------------------------------------------ pdf: pdf_ops (PdfCraft + poppler)
+if sec pdf; then
+  if command -v uv >/dev/null && command -v pdftotext >/dev/null; then
+    D="$WORK/pdf"; mkdir -p "$D"
+    POPS=(uv run -q --script "$SK/pdf/scripts/pdf_ops.py")
+    uv run -q --with "reportlab>=4,<5" python3 - "$D" <<'PY2' >/dev/null 2>&1
+import sys
+from reportlab.pdfgen import canvas
+d = sys.argv[1]
+c = canvas.Canvas(f"{d}/data.pdf"); c.setAuthor("John Smith")
+for p in (1, 2, 3):
+    for k, line in enumerate([f"Page {p}", "Holder: John Smith", "Mail: john.smith@example.com", "Phone: 612 345 678",
+                              "ID: 12345678Z", "IBAN: ES91 2100 0418 4502 0005 1332", "Amount: 1.234,56"]):
+        c.drawString(72, 800 - 18 * k, line)
+    c.showPage()
+c.save()
+c = canvas.Canvas(f"{d}/form.pdf"); f = c.acroForm
+c.drawString(72, 760, "Name:"); f.textfield(name="name", x=140, y=752, width=250, height=18)
+f.checkbox(name="agree", x=140, y=726, size=14)
+f.choice(name="city", value="Madrid", options=["Madrid", "Seville"], x=140, y=690, width=150, height=18)
+c.save()
+c = canvas.Canvas(f"{d}/plain.pdf"); c.drawString(72, 760, "Name:"); c.drawString(72, 730, "Date:"); c.save()
+c = canvas.Canvas(f"{d}/fake.pdf"); c.drawString(72, 800, "Secret: 12345678Z"); c.rect(110, 796, 120, 14, fill=1, stroke=0); c.save()
+PY2
+    if [[ -f $D/data.pdf ]] && found pdfcraft; then
+      out=$("${POPS[@]}" merge -o "$D/m.pdf" "$D/data.pdf#3,1" "$D/form.pdf" 2>&1)
+      [[ $(pdftotext -f 1 -l 1 "$D/m.pdf" - 2>/dev/null | head -1) == "Page 3" ]] && printf '%s' "$out" | jq_ 'd["pages"]==3' \
+        && ok "pdf.merge-order" || ko "pdf.merge-order" "$out"
+      out=$("${POPS[@]}" pages "$D/data.pdf" -o "$D/p.pdf" --order 3,1 --rotate 1=90 2>&1)
+      pdfinfo -f 1 -l 2 "$D/p.pdf" 2>/dev/null | grep -qE "Page +2 rot: +90" && [[ $(pdftotext -f 1 -l 1 "$D/p.pdf" - | head -1) == "Page 3" ]] \
+        && ok "pdf.pages-order-rotate" || ko "pdf.pages-order-rotate" "$out"
+      out=$("${POPS[@]}" pages "$D/data.pdf" -o "$D/p.pdf" --delete 1 2>&1)
+      [[ $out == *RESULT_ERROR*"already exists"* ]] && ok "pdf.never-overwrites" || ko "pdf.never-overwrites" "$out"
+      printf '{"name": "Jane Doe", "agree": true, "city": "Seville"}' > "$D/d.json"
+      out=$("${POPS[@]}" fill "$D/form.pdf" "$D/d.json" -o "$D/f.pdf" 2>&1)
+      printf '%s' "$out" | jq_ 'not d["warnings"]' && pdftotext "$D/f.pdf" - | grep -q "Jane Doe" \
+        && ok "pdf.fill-readback" || ko "pdf.fill-readback" "$out"
+      printf '{"nope": "x"}' > "$D/bad.json"
+      out=$("${POPS[@]}" fill "$D/form.pdf" "$D/bad.json" -o "$D/f2.pdf" 2>&1)
+      [[ $out == *RESULT_ERROR*unknown* && ! -e $D/f2.pdf ]] && ok "pdf.fill-refuses-unknown-field" || ko "pdf.fill-refuses-unknown-field" "$out"
+      uv run -q --with pillow python3 -c "import sys; from PIL import Image; Image.new('RGB', (300, 100), 'navy').save(sys.argv[1])" "$D/sig.png"
+      printf '[{"after": "Name:", "text": "Jane Doe"}, {"after": "Date:", "type": "date", "format": "dd/mm/yyyy"}, {"page": 1, "box": [60, 500, 360, 600], "type": "signature", "image": "%s"}]' "$D/sig.png" > "$D/i.json"
+      out=$("${POPS[@]}" place "$D/plain.pdf" "$D/i.json" -o "$D/pl.pdf" 2>&1)
+      pdftotext "$D/pl.pdf" - | grep -q "Jane Doe" && pdftotext "$D/pl.pdf" - | grep -qE '[0-9]{2}/[0-9]{2}/20[0-9]{2}' \
+        && printf '%s' "$out" | jq_ 'd["placed"][2]["rect"]==[60.0, 500.0, 360.0, 600.0]' && pdfimages -list "$D/pl.pdf" | grep -q " 300 *100 " \
+        && ok "pdf.place-at-label-and-sized-signature" || ko "pdf.place-at-label-and-sized-signature" "$out"
+      out=$("${POPS[@]}" redact "$D/data.pdf" --preset iban --find "John" --find "Smith" --dry-run 2>&1)
+      printf '%s' "$out" | jq_ 'd["terms"]["iban"]["marked"]==3 and d["terms"]["find:John"]["marked"]==6 and d["terms"]["find:Smith"]["marked"]==6' \
+        && ok "pdf.redact-spaced-iban-and-repeated-find" || ko "pdf.redact-spaced-iban-and-repeated-find" "$out"
+      out=$("${POPS[@]}" redact "$D/data.pdf" --preset email phone-es dni iban --find "John Smith" --dry-run 2>&1)
+      printf '%s' "$out" | jq_ 'd["total_marked"]==15 and "12345678Z" not in json.dumps(d)' && [[ ! -e $D/r.pdf ]] \
+        && ok "pdf.redact-dry-run-masks" || ko "pdf.redact-dry-run-masks" "$out"
+      out=$("${POPS[@]}" redact "$D/data.pdf" -o "$D/r.pdf" --preset email phone-es dni iban --find "John Smith" 2>&1)
+      t=$(pdftotext "$D/r.pdf" - 2>/dev/null)
+      [[ $out == RESULT_OK* || $out == *$'\n'RESULT_OK* ]] && [[ $t != *12345678Z* && $t != *example.com* && $t != *"John Smith"* && $t != *ES91* && $t == *"1.234,56"* ]] \
+        && ! pdfinfo "$D/r.pdf" | grep -q "John Smith" && ok "pdf.redact-verified" || ko "pdf.redact-verified" "$(printf '%s' "$out" | tail -c 400)"
+      out=$("${POPS[@]}" audit "$D/fake.pdf" 2>&1)
+      printf '%s' "$out" | jq_ 'd["fake_redactions"]==1 and not d["safe"]' && ok "pdf.audit-finds-fake-redaction" || ko "pdf.audit-finds-fake-redaction" "$out"
+      out=$("${POPS[@]}" number "$D/data.pdf" -o "$D/n.pdf" --format "<<1>> of <<n>>" --skip-first 2>&1)
+      pdftotext -f 2 -l 2 "$D/n.pdf" - | grep -q "2 of 3" && ok "pdf.number-skip-first" || ko "pdf.number-skip-first" "$out"
+      out=$("${POPS[@]}" protect "$D/data.pdf" -o "$D/x.pdf" < /dev/null 2>&1)
+      [[ $out == *"no terminal"* && ! -e $D/x.pdf ]] && ok "pdf.password-needs-user-terminal" || ko "pdf.password-needs-user-terminal" "$out"
+      if command -v pdftoppm >/dev/null; then
+        pdftoppm -r 150 -png -f 1 -l 1 "$D/data.pdf" "$D/scan" && uv run -q --with pillow python3 -c \
+          "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').save(sys.argv[2], resolution=150)" "$D/scan-1.png" "$D/scan.pdf"
+        out=$("${POPS[@]}" info "$D/scan.pdf" 2>&1)
+        printf '%s' "$out" | jq_ 'd["scanned_pages"]==[1]' && ok "pdf.info-finds-scans" || ko "pdf.info-finds-scans" "$out"
+        out=$("${POPS[@]}" ocr "$D/scan.pdf" -o "$D/ocr.pdf" --lang eng 2>&1)
+        pdftotext "$D/ocr.pdf" - 2>/dev/null | grep -q "Holder" && ok "pdf.ocr" || ko "pdf.ocr" "$(printf '%s' "$out" | tail -c 300)"
+        out=$("${POPS[@]}" preview "$D/data.pdf" "$D/pv.png" --pages 2 2>&1)
+        printf '%s' "$out" | jq_ 'd["pages"]==2' && [[ -s $D/pv.png ]] && ok "pdf.preview" || ko "pdf.preview" "$out"
+      else sk "pdf.ocr/preview" "pdftoppm not installed"; fi
+    elif [[ -f $D/data.pdf ]]; then sk "pdf.*" "PdfCraft not installed"
+    else ko "pdf.inputs" "reportlab PDFs not built"; fi
+  else sk "pdf.*" "uv or poppler not installed"; fi
+fi
+
+# ------------------------------------------------------------------ docbuilder.sh (offline only)
+if sec docbuilder; then
+  DB="$SK/office-convert/scripts/docbuilder.sh"
+  "$DB" bogus >/dev/null 2>&1; [[ $? -eq 2 ]] && ok "docbuilder.usage" || ko "docbuilder.usage" "exit code"
+  out=$(OFFICE_DOCBUILDER_DIR="$TMP/nodb" OFFICE_BIN_DIR="$TMP/nobin" XDG_STATE_HOME="$TMP/state" \
+        OFFICE_UPDATE_CHECK_DAYS=99999 "$DB" path 2>&1); rc=$?
+  [[ $rc -eq 5 ]] && ok "docbuilder.missing-is-5" || ko "docbuilder.missing-is-5" "rc=$rc $out"
+  [[ ! -e $TMP/nodb && ! -e $TMP/nobin ]] && ok "docbuilder.path-installs-nothing" || ko "docbuilder.path-installs-nothing" "created folders"
+fi
+
+# ------------------------------------------------------------------ internal language: English only
+if sec lang; then
+  hits=$(grep -rlP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$PLUGIN" --include='*.md' --include='*.py' --include='*.sh' --include='*.json' \
+         --exclude-dir=evals 2>/dev/null; grep -lP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$HERE"/env_detect "$HERE"/office-config "$HERE"/mcp-launch \
+         "$HERE"/oo_render "$HERE"/open_guard "$HERE"/fidelity_check "$HERE"/soffice 2>/dev/null)
+  # SKILL.md descriptions may carry Spanish example triggers in the frontmatter only
+  bad=""
+  while IFS= read -r f; do
+    [[ -z $f ]] && continue
+    case $f in */SKILL.md) python3 - "$f" <<'PY' || bad="$bad $f";;
+import re, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+body = s.split("\n---", 1)[1] if s.startswith("---") else s   # everything after the frontmatter
+sys.exit(1 if re.search(r"[¿¡ñáéíóú]", body) else 0)
+PY
+      *) bad="$bad $f";;
+    esac
+  done <<< "$hits"
+  [[ -z $bad ]] && ok "lang.internal-text-english" || ko "lang.internal-text-english" "$bad"
+fi
+
+[[ -z $(find "$PLUGIN" -name __pycache__ -o -name "*.pyc" | head -1) ]] && ok "core.nothing-written-in-plugin" || ko "core.nothing-written-in-plugin" "$(find "$PLUGIN" -name __pycache__ | head -3)"
+echo "---- $pass passed, $fail failed, $skip skipped"
+[[ $TMP == "${TMPDIR:-/tmp}"/office-selftest.* ]] && rm -rf -- "${TMP:?}"
+[[ $WORK == "$HOME/.cache/claude-office-skills/selftest."* ]] && rm -rf -- "${WORK:?}"
+[[ $fail -eq 0 ]]

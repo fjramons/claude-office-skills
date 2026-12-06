@@ -1,0 +1,134 @@
+# Changelog
+
+All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
+
+## [0.1.0] - 2026-12-07
+
+First version.
+
+- Shared base: `env_detect` (ArtCraft apps, OnlyOffice, LibreOffice, Document Builder, pandoc, uv;
+  Flatpak sandbox folders; locale), `office-config` (configuration parsed, never executed),
+  `mcp-launch` (four ArtCraft MCP servers confined to the project folder; falls back to a work
+  folder the sandbox can see), `oo_render` (OnlyOffice x2t > LibreOffice > ArtCraft CLI, never
+  overwrites the input), `fidelity_check` (parts, features and render text of original vs.
+  result), `open_guard` (lock files and processes; never save over an open document), `soffice`
+  (LibreOffice wherever it is installed).
+- `office-convert`: `md2docx.py` (Markdown to Word on a full corporate template: cover, TOC with
+  real page numbers, headers/footers, back cover), `docbuilder.sh` (ONLYOFFICE Document Builder
+  install/update with SHA-256 check, throttled update check; `free` channel without watermark).
+- Permission hook for read-only commands.
+- Found while testing `office-convert` (iteration 2): `oo_render` detects text garbled by x2t (Aptos
+  fonts) and falls back to the next engine with a `warning`; `fidelity_check` compares the
+  documents' own text (ignoring cached field results), reports `fonts_missing`, and no longer
+  reports a font-garbled render as lost text; `md2docx` gained `--lang`, adds pandoc's missing
+  styles to its template copy (LibreOffice numbered body paragraphs under numbered headings) and
+  repairs an invalid `w:zoom`. Tests: `selftest` sections `fonts` and `md2docx` (Microsoft 365-style
+  template with numbered headings and a 3-page TOC).
+- Found in iteration 3 of the `office-convert` tests: `fidelity_check` reports damage that keeps
+  the text but shows later in .docx (`fields_changed`, `toc_titles_inside_page_fields`,
+  `compat_mode`), as a LibreOffice save does; `oo_render` works with LibreOffice on paths with
+  spaces (profile URL encoded); `open_guard` no longer reports its own calling shell as an app
+  holding the file; `office-convert` gives the full path of `office-config`. Eval inputs: the
+  template's TOC bookmarks exist, comment dates are fixed. Tests: `selftest` checks
+  `fidelity.libreoffice-structure`, `openguard.ignores-own-shell`, rendering into a folder with
+  spaces. `md2docx` keeps the run that closes the TOC field when the template puts it in the last
+  TOC entry (without it the field swallowed the body on update, and the text checks saw no body).
+  `oo_render` reports `accents_lost` when the PDF text layer drops diacritics (font-dependent,
+  e.g. Cambria). Tests: `md2docx.fields-closed`, `fonts.accents-kept`,
+  `fonts.accents-lost-reported`.
+- Found in iteration 4 of the `office-convert` tests: `md2docx` renders again until the TOC page
+  numbers stop moving (a TOC that grows by a page pushed the body down) and finds each heading by
+  its whole line (repeated subheadings matched too early); `oo_render` keeps the engine with the
+  best text when the text is garbled, and for fonts that split accented letters (Cambria) renders
+  a temporary copy with LibreOffice and `Font:-ccmp` (same font, searchable PDF, `fixed`; retried when LibreOffice is busy, `fix_failed` with the
+  reason otherwise);
+  `fidelity_check` treats a missing compatibility mode as a downgrade; `check` reports the built-in
+  docx skill's validator (`docx_validator`). Eval inputs: the Microsoft 365-style template is
+  schema-valid apart from the intentional `w:zoom`; new case `office-convert-pdf-searchable-accents` (graded on keeping the document's fonts too).
+  Tests: `md2docx.toc-matches-render`, `fonts.accents-fixed`, `fidelity.compat-mode-missing`.
+- Skill `word`: review a .docx with tracked changes and comments, list what someone changed or
+  commented, translate or rewrite keeping every run's format, compare two versions, change a
+  document that is open elsewhere through a copy. `docx_ops.py` (dump / edit / export / import)
+  edits only the XML that changes: everything else in the package is copied byte for byte, field
+  codes and results and deleted text are never touched, only the words that differ are replaced
+  (format kept), and an unchanged export/import gives back the same file. `check`; the hook
+  auto-approves `docx_ops.py dump`. Evals: five cases (`word-*`, inputs from
+  `evals/_inputs/make_word_inputs.py`). Tests: `word.*`.
+- `fidelity_check` and `oo_render` understand tracked changes: a result with tracked edits is
+  compared with its changes rejected (edits are not losses) and a render with markup is not taken
+  for garbled text; `fidelity_check --text-changed` for translations and rewording; comments are
+  no longer expected in a PDF's text; an accent-only loss in a short document is no longer
+  mistaken for garbled text.
+- Found in iteration 1 of the `word` tests: `docx_ops.py diff OLD NEW` builds the redline natively
+  (word level; a figure such as `8.400` → `8.900` is one change; tables row by row and cell by cell
+  instead of WordCraft's whole-table replacement) and checks that accepting every change gives NEW
+  and rejecting every change gives OLD; `edit` keeps numbers with separators whole; `import` puts
+  translated headings into the cached TOC entries and cross-references. Tests: `word.diff-*`,
+  `word.numbers-whole`, `word.translate-toc-entries`.
+- Skill `slides`: new decks from a Markdown outline in one pass (`md2deck.py`: DeckCraft over MCP
+  on the corporate template's own layouts, with sections, speaker notes, tables, editable charts,
+  diagrams drawn with native shapes, transitions, list builds, pictures with alt text and a
+  credits slide; `--preview` contact sheet rendered by ONLYOFFICE via `deck_preview.py`);
+  `pptx_fix.py` makes DeckCraft output clean for PowerPoint (PNG fallback for SVG, embedded chart
+  workbook, no "Chart Title"); `images.py` searches Openverse and Wikimedia Commons for openly
+  licensed pictures and fetches only what the user picks, with credits; `pptx_ops.py` reads a
+  received deck and changes its text with minimal XML edits (only the words that differ, so the
+  format around them stays). `check`; the hook auto-approves `pptx_ops.py dump` and
+  `images.py credits`. An image line right after a list item is a picture, not part of the item.
+  Tests: `slides.*`. `ooxmltext` skips speaker notes in rendered text.
+- Found in iteration 1 of the `slides` tests: `md2deck` `timeline` and `cycle` diagrams failed on
+  DeckCraft 0.20 ("no fill" now goes through `shape.fill`); new `stats` diagram (big-number
+  tiles); diagram text sized to fit with word wrap; one-series charts show their values, without
+  legend or value axis; `pptx_fix` gives charts a thousands separator and slide-sized text; decks
+  without a template use the Slate theme; SKILL.md asks for one visual per slide instead of bullet
+  lists and for `fidelity_check --text-changed` after intended text edits. Tests:
+  `slides.md2deck-every-diagram-kind-and-readable-chart`.
+- Found in iteration 2 of the `slides` tests: `pptx_ops.py edit` reports `already_replaced` (not
+  an error) when an earlier edit in the list took the text, instead of `in_field_or_split`;
+  SKILL.md says a footer on every slide usually lives on the master (`"where": "all"`) and that
+  the credits slide is outside a requested slide count. Tests:
+  `slides.edit-overlapping-edits-not-an-error`.
+- Skill `sheets`: new workbooks from a YAML/JSON spec (`xlsx_build.py`: GridCraft over MCP; tables,
+  totals rows, number formats, widths, frozen headers, conditional formats, validations, charts,
+  defined names, page setup; every formula result stored and checked for errors; charts get theme
+  colours and a date column as the category axis); received workbooks read and changed with
+  minimal XML edits (`xlsx_ops.py dump/set/recalc/check`: values, formulas, find-and-replace in
+  text cells; GridCraft recalculates on a copy and the results are stored as each formula's cached
+  value; pivot tables, macros, charts and styles copied byte for byte; `calcChain` dropped and
+  `fullCalcOnLoad` set); tables from PDF, .docx, HTML and CSV turned into a spec with locale-aware
+  numbers, percentages, currencies, negatives in parentheses and dates (`tables_extract.py`).
+  Shared `scripts/lib/mcpclient.py` (stdio MCP client for the ArtCraft apps). Hook: `xlsx_ops.py
+  dump` and `tables_extract.py --list` auto-approved. Tests: `sheets.*`.
+- Found in iteration 1 of the `sheets` tests: `oo_render` exported only the active sheet of a
+  workbook with ONLYOFFICE (x2t needs a `spreadsheetLayout`); it now exports every visible sheet,
+  each with its own print area. `xlsx_build` starts column, bar and area charts at zero, gives the
+  value axis the plotted column's number format (or the chart's `axis: {min, max, format}`),
+  drops the legend of single-series charts, prints every sheet one page wide by default, and
+  `--preview P.png` renders the result (also `xlsx_ops.py preview`), cleaning up its temporary
+  files. SKILL.md: tables taken from a document keep the document's figures (no recomputing).
+  Tests: `sheets.render-every-sheet`, `sheets.preview`.
+- Found in iteration 2 of the `sheets` tests: `xlsx_build` warns in `notes` when a row has more
+  cells than its header (an unquoted comma in a YAML list splits a label); `tables_extract`
+  stores percentages without float noise (-0.027, not -0.027000000000000003). Tests:
+  `sheets.build-warns-wide-row`.
+- Skill `pdf`: `pdf_ops.py` over PdfCraft (headless, staged copies, never overwrites): `info`,
+  `merge` (page ranges, images), `pages` (keep, delete, order, rotate), `split`, `form`/`fill`
+  (validated, read back, optional flatten), `place` (text, dates, checks and visual signatures on
+  forms without fields, anchored to labels), `redact` (Spanish presets, dry run with masked
+  examples, hidden data removed, result verified with `pdftotext` and the redaction audit),
+  `audit`, `ocr` (ocrmypdf + tesseract, PdfCraft's English reader otherwise), `compress`, `pdfa`
+  (Ghostscript embeds missing fonts), `number`, `watermark`, `export`, `preview`, and
+  `protect`/`unlock`, which read the password from the user's own terminal. `check` reports
+  OCR languages. `info`, `form` and `audit` auto-approved. Tests: `pdf.*`.
+- Found in iteration 1 of the `pdf` tests: the `iban` preset finds IBANs written in groups (one
+  checksum-validated expression per length; PdfCraft's own pattern and a greedy expression missed
+  them); `--preset`, `--find` and `--regex` can be repeated; `place` puts image signatures as page
+  content in a `box` or with a `width` (Fill & Sign images could not be sized); values the user
+  gave may be repeated in the answer. Tests: `pdf.redact-spaced-iban-and-repeated-find`,
+  `pdf.place-at-label-and-sized-signature`.
+- Activation tests: `evals/triggers/queries.json` (38 queries in Spanish and English: each skill,
+  near misses and competition with the built-in skills) and `run_triggers.py`, which runs each
+  query through `claude -p` with the plugin installed and checks the first skill invoked. Found:
+  `word` lost "write a cover letter as a .docx" to the built-in `docx` skill and `slides` lost a deck
+  from a .docx to a web artifact; both descriptions now claim those cases. Result: 38/38.
+- Tests: `scripts/selftest`, `tests/privacy_scan.sh` (also inside office documents).

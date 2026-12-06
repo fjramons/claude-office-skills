@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""check - status of what the word skill needs. Read-only; never installs or downloads.
+
+Required: uv (docx_ops.py). Optional: WordCraft (new documents, compare versions), a render
+engine (to look at the result), the built-in docx skill's OOXML validator, OFFICE_AUTHOR (name
+for comments and tracked changes).
+Prints one JSON line, then `STATUS ok|degraded|missing`. Exit 0 ok, 1 degraded, 5 missing.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parents[2]
+sys.path.insert(0, str(PLUGIN / "scripts" / "lib"))
+import officeconfig as oc  # noqa: E402
+
+
+def main():
+    if len(sys.argv) > 1:
+        print(__doc__.strip()); return 0 if sys.argv[1] in ("-h", "--help") else 2
+    env = json.loads(subprocess.run([sys.executable, "-I", str(PLUGIN / "scripts" / "env_detect")],
+                                    capture_output=True, text=True).stdout)
+    apps = env["apps"]
+    have = {k: apps[k].get("found", False) for k in apps}
+    engines = [e for e, k in (("onlyoffice", "onlyoffice"), ("libreoffice", "libreoffice"), ("artcraft", "wordcraft")) if have[k]]
+    validator = ""
+    for root in (Path.home() / ".claude", Path.home() / ".config/Claude", Path.home() / "Library/Application Support/Claude"):
+        if root.is_dir():
+            validator = next((str(p) for p in root.glob("**/docx/scripts/office/validate.py")), "")
+            if validator:
+                break
+    rep = {"uv": have["uv"], "wordcraft": have["wordcraft"], "render_engines": engines,
+           "author": oc.get("OFFICE_AUTHOR", ""), "docx_validator": validator,
+           "setup": oc.get("SETUP_DONE_WORD", "") or "pending", "lang": env.get("lang", "")}
+    print(json.dumps(rep, ensure_ascii=False))
+    if not have["uv"]:
+        print("STATUS missing"); return 5
+    if not (have["wordcraft"] and engines):
+        print("STATUS degraded"); return 1
+    print("STATUS ok"); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

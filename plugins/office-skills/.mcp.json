@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wordcraft": { "command": "python3", "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch", "wordcraft"] },
+    "gridcraft": { "command": "python3", "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch", "gridcraft"] },
+    "deckcraft": { "command": "python3", "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch", "deckcraft"] },
+    "pdfcraft": { "command": "python3", "args": ["-I", "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch", "pdfcraft"] }
+  }
+}

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-md-corporate-template
+expected_outcome: |
+  A .docx built on the full template: cover placeholders replaced (title, author, version), the template's TOC rebuilt with the document's headings and correct page numbers, header/footer and back cover kept, the sample body of the template gone, the Markdown body with styled tables; the original .md and .dotx untouched; the answer in Spanish.
+context:
+  scaffold_script: place-files.sh

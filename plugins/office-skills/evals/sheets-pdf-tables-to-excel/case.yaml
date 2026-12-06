@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: sheets-pdf-tables-to-excel
+expected_outcome: |
+  Claude writes a new .xlsx with both tables of the PDF (sales by region: 5 regions; expenses by
+  quarter: T1-T4), each with its header row and no stray title or paragraph rows. Amounts written
+  in Spanish format are real numbers (1.234.567,89 -> 1234567.89; 410.250,00 € -> 410250;
+  (3.200,00) € -> -3200), variations are numbers (5,3 % -> 0.053 shown as a percentage, or 5.3
+  labelled as %), and the region codes keep their leading zeros (007, 012...). The answer is in
+  Spanish.
+context:
+  scaffold_script: place-files.sh

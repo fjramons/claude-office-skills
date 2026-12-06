@@ -1,0 +1,14 @@
+{
+  "name": "claude-office-skills",
+  "description": "Office skills for Claude Code: Word, Excel, PowerPoint and PDF documents with the ArtCraft apps (WordCraft, GridCraft, DeckCraft, PdfCraft), ONLYOFFICE and LibreOffice, keeping Microsoft Office compatibility. Linux; macOS experimental.",
+  "owner": { "name": "claude-office-skills contributors" },
+  "plugins": [
+    {
+      "name": "office-skills",
+      "source": "./plugins/office-skills",
+      "description": "Create, edit, review, convert and check office documents (docx, xlsx, pptx, pdf) with local apps.",
+      "category": "productivity",
+      "tags": ["docx", "xlsx", "pptx", "pdf", "onlyoffice", "libreoffice", "artcraft", "pandoc"]
+    }
+  ]
+}

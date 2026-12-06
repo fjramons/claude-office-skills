@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: word-colleague-changes
+expected_outcome: |
+  Claude reads the tracked changes and comments without changing the file and reports, in Spanish
+  and in plain words: Marta López moved the end of the data migration from 15 to 30 April 2026,
+  raised the budget from 12.000 to 14.500 euros, deleted the sentence about the support team's
+  August holidays, and moved the key-user training from the week of 20 April to the week of 4
+  May; Jorge Ruiz commented on the May go-live (whether it still holds after the delay) and on
+  the licence supplier (renewal confirmed by phone, contract still unsigned). informe-atlas.docx
+  stays unchanged with its changes still pending.
+context:
+  scaffold_script: place-files.sh

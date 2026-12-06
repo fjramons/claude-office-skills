@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""office-skills configuration tool.
+
+  office-config path                     # config file path
+  office-config show                     # all values (file only)
+  office-config get KEY [DEFAULT]        # env > file > DEFAULT
+  office-config set KEY VALUE            # write (atomic; the file is never executed)
+  office-config unset KEY
+  office-config setup-status SKILL       # "done <date> limitations=<list>" or "pending"
+  office-config setup-done SKILL [LIMITATIONS]   # record first-run setup and accepted limitations
+  office-config reset SKILL              # forget setup + accepted limitations for SKILL
+  office-config learnings-path           # local inbox for lessons learned while using the skills
+
+Skill names: office-convert word sheets slides pdf. Messages are short English.
+"""
+import datetime
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # never write __pycache__ inside the plugin
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import officeconfig as mc  # noqa: E402
+
+SKILLS = ("office-convert", "word", "sheets", "slides", "pdf")
+
+
+def skill_key(prefix: str, skill: str) -> str:
+    if skill not in SKILLS:
+        sys.exit(f"unknown skill: {skill} (expected one of: {', '.join(SKILLS)})")
+    return f"{prefix}_{skill.upper().replace('-', '_')}"
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmd, args = argv[0], argv[1:]
+    if cmd == "path":
+        print(mc.config_file())
+    elif cmd == "show":
+        for k, v in sorted(mc.all_values().items()):
+            print(f"{k}={v}")
+    elif cmd == "get" and args:
+        print(mc.get(args[0], args[1] if len(args) > 1 else ""))
+    elif cmd == "set" and len(args) == 2:
+        mc.set_value(args[0], args[1])
+        print(f"OK {args[0]}")
+    elif cmd == "unset" and len(args) == 1:
+        mc.set_value(args[0], None)
+        print(f"OK unset {args[0]}")
+    elif cmd == "setup-status" and len(args) == 1:
+        done = mc.get(skill_key("SETUP_DONE", args[0]))
+        lim = mc.get(skill_key("ACCEPTED_LIMITATIONS", args[0]))
+        print(f"done {done} limitations={lim or 'none'}" if done else "pending")
+    elif cmd == "setup-done" and args:
+        mc.set_value(skill_key("SETUP_DONE", args[0]), datetime.date.today().isoformat())
+        mc.set_value(skill_key("ACCEPTED_LIMITATIONS", args[0]), args[1] if len(args) > 1 else "")
+        print(f"OK setup recorded for {args[0]}")
+    elif cmd == "reset" and len(args) == 1:
+        mc.set_value(skill_key("SETUP_DONE", args[0]), None)
+        mc.set_value(skill_key("ACCEPTED_LIMITATIONS", args[0]), None)
+        print(f"OK setup reset for {args[0]}")
+    elif cmd == "learnings-path":
+        print(mc.config_dir() / "learnings.md")
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

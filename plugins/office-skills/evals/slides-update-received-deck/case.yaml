@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: slides-update-received-deck
+expected_outcome: |
+  Claude writes a new .pptx (plan-comercial.pptx is unchanged) where every 2025 is now 2026 —
+  titles, bullets (one of them split across two runs), the price note, the speaker notes and the
+  footer on the slide master — and the integral maintenance price is 12.500 € in the table, in the
+  note under it (still bold) and in the speaker notes, while 4.500 € and 3.200 € stay. Transitions,
+  the entrance animation on slide 2, the slide number fields and the bold words are preserved.
+context:
+  scaffold_script: place-files.sh

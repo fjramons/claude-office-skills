@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: word-compare-versions
+expected_outcome: |
+  Claude compares the two versions and reports, in Spanish, every difference: the guest network
+  added to the scope, equipment 8.400 → 8.900 euros, total 10.000 → 10.500 euros,
+  installation time two → three weeks, offer validity 30 → 15 days. It also writes a new
+  .docx where those differences, and only those, are tracked changes (a redline; unchanged text and
+  table cells are not marked), without modifying either version.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# soffice - run LibreOffice wherever it is installed (native, macOS app or flatpak) with the same
+# arguments as `soffice`. Tools that expect `soffice` on PATH (e.g. the built-in docx/xlsx/pptx
+# skills) work when this script, or a link to it named `soffice`, is on PATH.
+#   soffice --headless --convert-to pdf --outdir DIR FILE
+# Exit 5 when LibreOffice is not installed.
+set -u
+self="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+# a native soffice that is not this script (or a link to it)
+IFS=: read -r -a dirs <<< "${PATH:-}"
+for d in "${dirs[@]}"; do
+  c="$d/soffice"
+  [ -x "$c" ] || continue
+  real="$(cd -P "$(dirname "$c")" 2>/dev/null && pwd)/$(basename "$c")"
+  if [ -L "$c" ]; then t="$(readlink "$c")"; case "$t" in /*) real="$t";; *) real="$(dirname "$c")/$t";; esac; fi
+  case "$real" in */office-skills/scripts/soffice) continue;; esac
+  [ "$real" = "$self" ] && continue
+  exec "$c" "$@"
+done
+if [ -x /Applications/LibreOffice.app/Contents/MacOS/soffice ]; then
+  exec /Applications/LibreOffice.app/Contents/MacOS/soffice "$@"
+fi
+if command -v flatpak >/dev/null 2>&1 && flatpak info org.libreoffice.LibreOffice >/dev/null 2>&1; then
+  exec flatpak run org.libreoffice.LibreOffice "$@"
+fi
+echo "[soffice] ERROR: LibreOffice is not installed" >&2
+exit 5

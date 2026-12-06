@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""check - status of what office-convert needs. Read-only; never installs or downloads.
+
+Required: pandoc and uv (md2docx), at least one render engine (OnlyOffice, LibreOffice or an
+ArtCraft app). Optional: ONLYOFFICE Document Builder (cached version info only, no network),
+the corporate template set in OFFICE_TEMPLATE_DOCX.
+Prints one JSON line, then `STATUS ok|degraded|missing`. Exit 0 ok, 1 degraded, 5 missing.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parents[2]
+sys.path.insert(0, str(PLUGIN / "scripts" / "lib"))
+import officeconfig as oc  # noqa: E402
+
+
+def run(argv):
+    r = subprocess.run(argv, capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def main():
+    if len(sys.argv) > 1:
+        print(__doc__.strip()); return 0 if sys.argv[1] in ("-h", "--help") else 2
+    env = json.loads(run([sys.executable, "-I", str(PLUGIN / "scripts" / "env_detect")])[1])
+    apps = env["apps"]
+    have = {k: apps[k].get("found", False) for k in apps}
+    engines = [e for e, k in (("onlyoffice", "onlyoffice"), ("libreoffice", "libreoffice"), ("artcraft", "wordcraft")) if have[k]]
+    # docbuilder: state file only (no network); docbuilder.sh check does the throttled query
+    channel = oc.get("OFFICE_DOCBUILDER_CHANNEL", "free")
+    import os
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "claude-office-skills" / f"docbuilder-{channel}.json"
+    db = {"installed": have["docbuilder"], "version": apps["docbuilder"].get("version", "")}
+    try:
+        st = json.loads(state.read_text())
+        db["latest_known"] = st.get("tag", "").lstrip("v")
+    except Exception:
+        pass
+    tpl = oc.get("OFFICE_TEMPLATE_DOCX", "")
+    # the built-in docx skill's OOXML validator: its folder depends on how the skills were installed
+    validator = ""
+    for root in (Path.home() / ".claude", Path.home() / ".config/Claude", Path.home() / "Library/Application Support/Claude"):
+        if root.is_dir():
+            validator = next((str(p) for p in root.glob("**/docx/scripts/office/validate.py")), "")
+            if validator:
+                break
+    rep = {"pandoc": have["pandoc"], "uv": have["uv"], "render_engines": engines, "pdftotext": have["pdftotext"],
+           "docbuilder": db, "template_docx": tpl if tpl and Path(tpl).expanduser().exists() else ("missing: " + tpl if tpl else ""),
+           "setup": oc.get("SETUP_DONE_OFFICE_CONVERT", "") or "pending", "lang": env.get("lang", ""),
+           "docx_validator": validator}
+    print(json.dumps(rep, ensure_ascii=False))
+    if not (have["pandoc"] and have["uv"]) and not engines:
+        print("STATUS missing"); return 5
+    if not (have["pandoc"] and have["uv"] and engines):
+        print("STATUS degraded"); return 1
+    print("STATUS ok"); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

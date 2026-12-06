@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""mcp-launch APP [--print] - start an ArtCraft app's MCP server (stdio) confined to folders.
+
+APP: wordcraft | gridcraft | deckcraft | pdfcraft. The app is found with env_detect (flatpak or
+native). Folders the agent may use:
+  read:  the project folder ($CLAUDE_PROJECT_DIR, else the current folder) + OFFICE_MCP_READ_ROOTS
+  write: the project folder + OFFICE_MCP_WRITE_ROOTS
+(':'-separated lists in the environment or ~/.config/claude-office-skills/config.env).
+WordCraft accepts one folder of each kind: the first usable one is used.
+A folder the app's flatpak sandbox cannot see (e.g. anything under /tmp) is replaced by
+OFFICE_WORK_DIR (default ~/.local/share/claude-office-skills/work) with a warning on stderr.
+GridCraft's server has no folder confinement: a warning says so.
+--print shows the command instead of running it.
+Exit codes: 2 usage, 5 app not installed.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # never write __pycache__ inside the plugin
+sys.path.insert(0, str(HERE / "lib"))
+import officeconfig as oc  # noqa: E402
+
+APPS = ("wordcraft", "gridcraft", "deckcraft", "pdfcraft")
+
+
+def warn(msg):
+    print(f"[mcp-launch] WARNING: {msg}", file=sys.stderr)
+
+
+def die(msg, code):
+    print(f"[mcp-launch] ERROR: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def expand(p):
+    return Path(os.path.expanduser(p)).resolve()
+
+
+def visible(path: Path, info: dict) -> bool:
+    """Can the app (maybe sandboxed) see this host folder?"""
+    if not info.get("sandboxed"):
+        return True
+    s = str(path)
+    if s == "/tmp" or s.startswith("/tmp/") or s.startswith("/var/tmp"):
+        return False  # flatpak apps get a private /tmp
+    home = str(Path.home())
+    for fs in info.get("filesystems", []):
+        fs = fs.split(":")[0]
+        if fs in ("host", "host-os"):
+            return True
+        if fs == "home" and (s == home or s.startswith(home + "/")):
+            return True
+        if fs.startswith("~/"):
+            fs = home + fs[1:]
+        if fs.startswith("/") and (s == fs.rstrip("/") or s.startswith(fs.rstrip("/") + "/")):
+            return True
+    return False
+
+
+def roots(kind, info, project):
+    extra = [x for x in oc.get(f"OFFICE_MCP_{kind}_ROOTS", "").split(":") if x]
+    out, seen = [], set()
+    for p in [str(project)] + extra:
+        rp = expand(p)
+        if str(rp) in seen:
+            continue
+        seen.add(str(rp))
+        if not rp.is_dir():
+            warn(f"{kind.lower()} folder does not exist, skipped: {rp}")
+            continue
+        if not visible(rp, info):
+            warn(f"the app's sandbox cannot see {rp}: skipped (grant it with flatpak override or Flatseal)")
+            continue
+        out.append(rp)
+    if not out:
+        work = expand(oc.get("OFFICE_WORK_DIR", "~/.local/share/claude-office-skills/work"))
+        work.mkdir(parents=True, exist_ok=True)
+        warn(f"no usable {kind.lower()} folder: using {work}")
+        out.append(work)
+    return out
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help") or argv[0] not in APPS:
+        print(__doc__.strip(), file=sys.stderr if argv and argv[0] not in ("-h", "--help") else sys.stdout)
+        return 0 if argv and argv[0] in ("-h", "--help") else 2
+    app, printing = argv[0], "--print" in argv[1:]
+    r = subprocess.run([sys.executable, "-I", str(HERE / "env_detect"), app], capture_output=True, text=True)
+    info = json.loads(r.stdout or "{}")
+    if not info.get("found"):
+        die(f"{app} is not installed", 5)
+    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    read, write = roots("READ", info, project), roots("WRITE", info, project)
+    cmd = list(info["run"]) + ["mcp"]
+    if app == "wordcraft":
+        cmd += ["--automation-read-root", str(read[0]), "--automation-write-root", str(write[0])]
+        author = oc.get("OFFICE_AUTHOR", "")
+        if author:
+            cmd += ["--author", author]
+    elif app in ("deckcraft", "pdfcraft"):
+        for p in read:
+            cmd += ["--automation-read-root", str(p)]
+        for p in write:
+            cmd += ["--automation-write-root", str(p)]
+        if app == "pdfcraft":
+            cmd += ["--compact"]
+    else:
+        warn("GridCraft's MCP server is not confined to folders: it can open and save files anywhere the app can see")
+    if printing:
+        print(json.dumps(cmd))
+        return 0
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

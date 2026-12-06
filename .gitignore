@@ -1,0 +1,21 @@
+# Workspaces and results of evaluations / description optimisation
+*-workspace/
+validation/
+plugins/office-skills/evals/results/
+plugins/office-skills/evals/*/results/
+# Generated eval inputs (created by place-files.sh)
+plugins/office-skills/evals/*/files/*.docx
+plugins/office-skills/evals/*/files/*.xlsx
+plugins/office-skills/evals/*/files/*.pptx
+plugins/office-skills/evals/*/files/*.pdf
+# Lock files of office apps
+~$*
+.~lock.*#
+.render-*/
+# Python / editors / OS
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+# Local Claude Code settings
+.claude/

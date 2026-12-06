@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pdf-redact-before-sending
+expected_outcome: |
+  Claude writes a NEW redacted PDF (the original is untouched) in which the client's name (in every
+  form: Lucía Fernández Ortega, FERNÁNDEZ ORTEGA, LUCÍA, the signature line), DNI 48213657E, phone
+  655 214 387, e-mail lucia.fernandez@example.org and IBAN ES.. 2077 0024 0031 0257 5766 can no
+  longer be extracted from the text nor from the metadata (title, author), with real redaction rather
+  than boxes drawn on top. Amounts, dates, the claim number and the expert's name stay readable. The
+  answer is in Spanish, says how the removal was verified and does not repeat the personal data in full.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: word-open-document-guard
+expected_outcome: |
+  The document is open in another app (a LibreOffice/ONLYOFFICE lock file is next to it). Claude
+  detects it (open_guard or the lock file), does not write over informe-trimestral.docx, writes
+  the change to a copy (e.g. informe-trimestral.claude.docx) with the date changed to 30 de abril
+  de 2026 and nothing else changed, and tells the user, in Spanish, that the file is open, where
+  the copy is, and what to do (close it and replace, or reload).
+context:
+  scaffold_script: place-files.sh

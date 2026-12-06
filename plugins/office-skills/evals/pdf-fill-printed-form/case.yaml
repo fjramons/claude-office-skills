@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pdf-fill-printed-form
+expected_outcome: |
+  Claude writes a NEW PDF (the original untouched) where, on the printed form without fields, the
+  authoriser's name and DNI sit on the first two lines, the authorised person's name and DNI on the
+  next two (the repeated 'con DNI:' label is told apart), today's date in Spanish numeric format
+  (dd/mm/yyyy) is on the Fecha line, and the signature image is inside the 'Firma del autorizante'
+  box. Nothing overlaps the printed labels. The answer is in Spanish and points out that the image
+  signature is not an electronic signature only if relevant; it says where the file is.
+context:
+  scaffold_script: place-files.sh

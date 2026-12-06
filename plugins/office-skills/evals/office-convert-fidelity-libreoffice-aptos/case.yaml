@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-fidelity-libreoffice-aptos
+expected_outcome: |
+  Claude compares both files (fidelity check and/or XML) and concludes, in English, that the text, the reviewer comment, numbered headings and Aptos fonts survived; that the LibreOffice save damaged structure that shows later (TOC titles moved inside the page-number fields, the date field's picture rewritten with backslashes, compatibility mode lowered from Word 2010 to 2007), besides harmless changes (header/footer split into first/even variants); it does not claim lost text or missing fonts; it recommends sending the client's original since no text was changed; files untouched.
+context:
+  scaffold_script: place-files.sh

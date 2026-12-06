@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""fidelity_check ORIGINAL RESULT [--no-render] [--render-cmd CMD] [--text-changed]
+
+Compares two OOXML packages (docx/xlsx/pptx and macro/template variants) and lists what the
+result lost: package parts by kind (charts, SmartArt, comments, media by type, macros, pivots,
+embedded objects) and key XML features (tracked changes, comments, fields, tables, slides,
+animations, formulas, conditional formats, validations, defined names). It also renders both
+to PDF (scripts/oo_render, or CMD with {in} {out}) and compares page counts and text, unless
+--no-render. The document's own text (from the XML) is compared too ("text_kept"), so a render
+that garbles text because a font is missing on this computer is reported as a font warning
+("fonts_missing"), not as lost text. For .docx it also reports damage that keeps the text but shows
+once fields are refreshed or Word opens the file: changed field codes ("fields_changed", e.g. a date
+picture rewritten), TOC titles moved inside page-number fields ("toc_titles_inside_page_fields")
+and an older compatibility mode ("compat_mode"). A result with tracked changes is compared with its
+changes rejected (tracked edits are not losses). --text-changed: the text was rewritten on purpose
+(translation, rewording): text and rendered text are reported but not counted as losses.
+Last line: RESULT_OK {json} when nothing was lost, else RESULT_LOSS {json} (exit 1).
+"""
+import html, json, re, subprocess, sys, tempfile, zipfile
+from collections import Counter
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # never write __pycache__ inside the plugin
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from ooxmltext import (doc_fonts, doc_words, found_squeezed, has_tracked_changes, kind_of,  # noqa: E402
+                       missing_fonts, kept as kept_share)
+
+PART_KINDS = [
+    ("charts", r"/charts/chart\d*\.xml$"), ("smartart", r"/diagrams/data\d*\.xml$"),
+    ("comments", r"comments\d*\.xml$|/comments/|threadedComments"), ("vba_macros", r"vbaProject\.bin$"),
+    ("pivot_tables", r"pivotTables?/pivotTable\d*\.xml$"), ("pivot_caches", r"pivotCacheDefinition\d*\.xml$"),
+    ("embedded_objects", r"/embeddings/"), ("headers", r"word/header\d*\.xml$"), ("footers", r"word/footer\d*\.xml$"),
+    ("footnotes", r"word/footnotes\.xml$"), ("glossary", r"word/glossary/"), ("custom_xml", r"^customXml/item\d+\.xml$"),
+    ("slide_masters", r"slideMasters/slideMaster\d+\.xml$"), ("slide_layouts", r"slideLayouts/slideLayout\d+\.xml$"),
+    ("notes", r"notesSlides/notesSlide\d+\.xml$"), ("sheets", r"xl/worksheets/sheet\d+\.xml$"),
+    ("tables", r"xl/tables/table\d+\.xml$"), ("drawings", r"xl/drawings/drawing\d+\.xml$"),
+]
+XML_FEATURES = {
+    "docx": [("paragraphs", rb"<w:p[ >]"), ("tables", rb"<w:tbl>"), ("tracked_insertions", rb"<w:ins "),
+             ("tracked_deletions", rb"<w:del "), ("comment_refs", rb"<w:commentReference "), ("fields", rb"<w:fldChar w:fldCharType=\"begin\"|<w:fldSimple "),
+             ("images", rb"<a:blip "), ("svg_images", rb"svgBlip"), ("bookmarks", rb"<w:bookmarkStart "), ("sections", rb"<w:sectPr"),
+             ("content_controls", rb"<w:sdt>"), ("text_boxes", rb"<w:txbxContent>")],
+    "pptx": [("slides", rb"<p:sldId "), ("animations", rb"<p:timing>"), ("transitions", rb"<p:transition"),
+             ("pictures", rb"<p:pic>"), ("svg_images", rb"svgBlip"), ("tables", rb"<a:tbl>"), ("graphic_frames", rb"<p:graphicFrame>"),
+             ("media", rb"<p14:media |<a:videoFile |<a:audioFile "), ("groups", rb"<p:grpSp>"), ("connectors", rb"<p:cxnSp>")],
+    "xlsx": [("formulas", rb"<f[ >]"), ("conditional_formats", rb"<conditionalFormatting"), ("data_validations", rb"<dataValidation "),
+             ("merged_cells", rb"<mergeCell "), ("defined_names", rb"<definedName "), ("hyperlinks", rb"<hyperlink "),
+             ("autofilters", rb"<autoFilter "), ("sheets", rb"<sheet ")],
+}
+
+
+def inventory(path):
+    z = zipfile.ZipFile(path)
+    names = z.namelist()
+    inv = Counter()
+    for k, rx in PART_KINDS:
+        inv[k] = sum(1 for n in names if re.search(rx, n))
+    for n in names:
+        if "/media/" in n:
+            ext = Path(n).suffix.lower().lstrip(".")
+            inv["media_" + {"jpeg": "jpg", "tif": "tiff"}.get(ext, ext)] += 1
+    kind = kind_of(path)
+    blob = b"".join(z.read(n) for n in names if n.endswith(".xml") and not n.startswith("customXml"))
+    for k, rx in XML_FEATURES.get(kind, []):
+        inv[k] = len(re.findall(rx, blob))
+    return inv
+
+
+FIELD_RX = re.compile(r'<w:fldChar\b[^>]*w:fldCharType="(begin|separate|end)"|<w:instrText\b[^>]*>([^<]*)</w:instrText>'
+                      r'|<w:t(?:\s[^>]*)?>([^<]*)</w:t>|<w:fldSimple\b[^>]*w:instr="([^"]*)"')
+TARGET_FIELDS = {"PAGEREF", "REF", "HYPERLINK", "NOTEREF", "SEQ"}   # their targets change legitimately
+
+
+def norm_instr(instr):
+    s = " ".join(html.unescape(instr).split())
+    s = re.sub(r'(\\[@*#a-zA-Z])(?=")', r"\1 ", s)          # \@"x" == \@ "x"
+    toks = re.findall(r'"[^"]*"|\S+', s)
+    if not toks:
+        return ""
+    head, rest, sw = toks[0].upper(), toks[1:], []
+    args = []
+    i = 0
+    while i < len(rest):                                        # switch order does not matter
+        if rest[i].startswith("\\") and i + 1 < len(rest) and not rest[i + 1].startswith("\\"):
+            sw.append(rest[i] + " " + rest[i + 1]); i += 2
+        elif rest[i].startswith("\\"):
+            sw.append(rest[i]); i += 1
+        else:
+            args.append(rest[i]); i += 1
+    return " ".join([head] + args + sorted(sw))
+
+
+def docx_fields(path):
+    """Fields of a .docx body as (normalized instruction, cached result text)."""
+    try:
+        x = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8", "replace")
+    except Exception:
+        return []
+    out, stack = [], []
+    for m in FIELD_RX.finditer(x):
+        kind, instr, text, simple = m.groups()
+        if simple is not None:
+            out.append((norm_instr(simple), "")); continue
+        if kind == "begin":
+            stack.append({"instr": "", "result": "", "in_result": False})
+        elif kind == "separate" and stack:
+            stack[-1]["in_result"] = True
+        elif kind == "end" and stack:
+            f = stack.pop(); out.append((norm_instr(f["instr"]), f["result"]))
+            if stack and stack[-1]["in_result"]:
+                stack[-1]["result"] += f["result"]
+        elif instr is not None and stack and not stack[-1]["in_result"]:
+            stack[-1]["instr"] += instr
+        elif text is not None and stack and stack[-1]["in_result"]:
+            stack[-1]["result"] += text
+    return out
+
+
+def compat_mode(path):
+    try:
+        x = zipfile.ZipFile(path).read("word/settings.xml").decode("utf-8", "replace")
+    except Exception:
+        return None
+    m = re.search(r'w:name="compatibilityMode"[^>]*w:val="(\d+)"|w:val="(\d+)"[^>]*w:name="compatibilityMode"', x)
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def docx_structure(orig, res, lost):
+    """Damage that keeps the text but breaks the document when fields are refreshed or the file
+    opens in Word: changed field codes, TOC titles moved inside page-number fields, an older
+    compatibility mode."""
+    fa, fb = docx_fields(orig), docx_fields(res)
+    ca = Counter(i for i, _ in fa if i.split(" ")[0] not in TARGET_FIELDS)
+    cb = Counter(i for i, _ in fb if i.split(" ")[0] not in TARGET_FIELDS)
+    gone, new = ca - cb, cb - ca
+    changed = []
+    for g in gone:
+        twin = next((n for n in new if n.split(" ")[0] == g.split(" ")[0]), None)
+        if twin:
+            changed.append([g, twin]); new[twin] -= 1; new += Counter()
+    if changed:
+        lost["fields_changed"] = changed[:5]
+    titled = lambda fs: sum(1 for i, r in fs if i.startswith("PAGEREF") and re.search(r"[^\W\d_]", r))
+    ta, tb = titled(fa), titled(fb)
+    if tb > ta:
+        lost["toc_titles_inside_page_fields"] = [ta, tb]
+    ma, mb = compat_mode(orig), compat_mode(res)
+    if ma and (mb or 0) < ma:   # no compatibility mode at all: Word opens it as an old document
+        lost["compat_mode"] = [ma, mb]
+
+
+def render_info(path, render_cmd, tmp):
+    pdf = Path(tmp) / (Path(path).stem + ".pdf")
+    cmd = render_cmd.replace("{in}", f'"{path}"').replace("{out}", f'"{pdf}"') + " >/dev/null"
+    if subprocess.run(cmd, shell=True, capture_output=True).returncode != 0 or not pdf.exists():
+        return None
+    txt = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True).stdout
+    pages = txt.count("\f")
+    words = re.findall(r"\w+", txt.lower())
+    return {"pages": pages, "words": Counter(words), "text": txt}
+
+
+def main():
+    args = sys.argv[1:]
+    here = Path(__file__).resolve().parent
+    render_cmd = f'"{sys.executable}" -I "{here / "oo_render"}" {{in}} {{out}}'
+    if "--no-render" in args:
+        args.remove("--no-render"); render_cmd = None
+    text_changed = "--text-changed" in args
+    if text_changed:
+        args.remove("--text-changed")
+    if "--render-cmd" in args:
+        i = args.index("--render-cmd"); render_cmd = args[i + 1]; del args[i:i + 2]
+    if len(args) != 2:
+        print(__doc__); sys.exit(2)
+    orig, res = args
+    a, b = inventory(orig), inventory(res)
+    lost = {k: [a[k], b.get(k, 0)] for k in a if a[k] > b.get(k, 0)}
+    gained = {k: [a.get(k, 0), b[k]] for k in b if b[k] > a.get(k, 0)}
+    out = {"lost": lost, "gained": gained}
+    if kind_of(orig) == "docx" and kind_of(res) == "docx":
+        docx_structure(orig, res, lost)
+    # tracked edits are not losses: compare what both documents say with every change rejected
+    tracked = has_tracked_changes(res)
+    view = "rejected" if tracked else "current"
+    wa, wb = doc_words(orig, view), doc_words(res, view)
+    if tracked:
+        out["text_compared"] = "with tracked changes rejected"
+    if wa:
+        kept = kept_share(wa, wb)
+        out["text_kept"] = kept
+        if kept < 0.98 and not text_changed:
+            lost["text"] = kept
+    missing = missing_fonts(doc_fonts(orig) | doc_fonts(res))
+    if missing:
+        out["fonts_missing"] = missing
+    if render_cmd:
+        with tempfile.TemporaryDirectory(dir=str(Path(res).resolve().parent)) as tmp:
+            ra, rb = render_info(orig, render_cmd, tmp), render_info(res, render_cmd, tmp)
+        if ra and rb:
+            common = sum((ra["words"] & rb["words"]).values())
+            total = max(sum(ra["words"].values()), 1)
+            if tracked and rb.get("text") is not None:
+                # a render with markup glues deleted and inserted words ("draftfinal")
+                common = found_squeezed(ra["words"], rb["text"]) * total
+            out["render"] = {"pages": [ra["pages"], rb["pages"]], "text_kept": round(common / total, 3)}
+            if ra["pages"] != rb["pages"]:
+                lost["rendered_pages"] = out["render"]["pages"]
+            if common / total < 0.98 and not text_changed:
+                if out.get("text_kept", 1) >= 0.98:
+                    # the document text is intact: the render differs (substituted fonts, layout)
+                    out["render"]["warning"] = ("rendered text differs although the document text is intact"
+                                                " (refreshed fields, layout or fonts)"
+                                                + (" - fonts not installed: " + ", ".join(out["fonts_missing"])
+                                                   if out.get("fonts_missing") else ""))
+                else:
+                    lost["rendered_text"] = out["render"]["text_kept"]
+        else:
+            out["render"] = "unavailable"
+    tag = "RESULT_LOSS" if lost else "RESULT_OK"
+    print(f"{tag} " + json.dumps(out, ensure_ascii=False))
+    sys.exit(1 if lost else 0)
+
+
+if __name__ == "__main__":
+    main()

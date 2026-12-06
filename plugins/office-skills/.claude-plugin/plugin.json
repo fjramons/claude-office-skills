@@ -1,0 +1,23 @@
+{
+  "name": "office-skills",
+  "version": "0.1.0",
+  "description": "Work with office documents from Claude Code using local apps: the ArtCraft suite (WordCraft, GridCraft, DeckCraft, PdfCraft) through their MCP servers and CLIs, ONLYOFFICE for Microsoft Office-faithful rendering and scripting, LibreOffice and pandoc. Markdown to corporate templates, decks from scripts, fidelity checks for Office 365 files. Linux; macOS experimental.",
+  "author": {
+    "name": "claude-office-skills contributors"
+  },
+  "license": "MIT",
+  "keywords": ["docx", "xlsx", "pptx", "pdf", "office", "onlyoffice", "libreoffice", "artcraft", "wordcraft", "gridcraft", "deckcraft", "pdfcraft", "pandoc"],
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "github.com",
+      "objects.githubusercontent.com",
+      "download.onlyoffice.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "api.openverse.org",
+      "commons.wikimedia.org",
+      "upload.wikimedia.org"
+    ]
+  }
+}

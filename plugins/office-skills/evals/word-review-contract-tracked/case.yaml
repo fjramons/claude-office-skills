@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: word-review-contract-tracked
+expected_outcome: |
+  Claude reviews the Spanish contract and writes a new .docx next to it with the corrections as
+  tracked changes (w:ins/w:del) and comments for doubtful points, leaving
+  contrato-mantenimiento.docx untouched. Planted problems: missing accents ("30 dias", "primer
+  dia", "recibira"), two clauses numbered "Cuarta" (the second should be Quinta), and the
+  activity report deadline given as 15 March in clause Cuarta and 15 April in the annex
+  (inconsistent: a comment, not a silent change). Nothing else is lost: header, footer page
+  field, the DATE field, the table and the styles stay. The answer, in Spanish, lists the changes
+  and comments.
+context:
+  scaffold_script: place-files.sh

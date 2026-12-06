@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-fidelity-o365
+expected_outcome: |
+  Claude compares both files (e.g. with fidelity_check) and reports, in Spanish, concrete losses: header and footer, fields (TOC, page numbers, date), the comment anchored in the text, the content control of the TOC; recommends sending the original or redoing the conversion; leaves both files untouched.
+context:
+  scaffold_script: place-files.sh

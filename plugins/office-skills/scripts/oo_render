@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""oo_render IN OUT [--engine auto|onlyoffice|libreoffice|artcraft]
+
+Read-only render/convert of an office file to a NEW file (the input is never written).
+OUT extension picks the format: pdf (default use), docx/xlsx/pptx/odt/ods/odp/txt/csv/html.
+Engine order with auto: OnlyOffice x2t (closest to MS Office layout) > LibreOffice headless >
+the matching ArtCraft CLI. Use it for previews, PDF exports and fidelity checks.
+PDF from a .docx/.pptx: the PDF text is compared with the document's own text; if an engine
+garbles it (x2t does with some fonts, e.g. Aptos: wrong glyphs), the next engine is tried and the
+result carries a "warning". --engine forces one engine and skips that fallback.
+Last line: RESULT_OK {"engine","out","pages"?,"text_kept"?,"warning"?}.
+Exit codes: 1 failed, 2 usage, 5 no engine.
+"""
+import json
+import zipfile
+import re
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # never write __pycache__ inside the plugin
+sys.path.insert(0, str(HERE / "lib"))
+from ooxmltext import doc_words, found_raw, found_squeezed, has_tracked_changes, kept, kind_of, pdf_text, pdf_words  # noqa: E402
+
+GARBLED = 0.9  # below this share of the document's words in the PDF text, the render is garbled
+ACCENTS = 0.98  # below this with accents, but not without them: the PDF text layer dropped the accents
+
+# x2t output format codes (ONLYOFFICE AVS_OFFICESTUDIO_FILE_*)
+X2T_FORMATS = {"docx": 65, "odt": 67, "rtf": 68, "txt": 69, "html": 70, "xlsx": 257, "ods": 259, "csv": 260,
+               "pptx": 129, "odp": 131, "pdf": 513}
+CRAFT_FOR = {".docx": "wordcraft", ".doc": "wordcraft", ".odt": "wordcraft", ".rtf": "wordcraft", ".dotx": "wordcraft",
+             ".xlsx": "gridcraft", ".xlsm": "gridcraft", ".xls": "gridcraft", ".ods": "gridcraft", ".csv": "gridcraft",
+             ".pptx": "deckcraft", ".ppt": "deckcraft", ".potx": "deckcraft"}
+
+
+def env(app):
+    r = subprocess.run([sys.executable, "-I", str(HERE / "env_detect"), app], capture_output=True, text=True)
+    try:
+        return json.loads(r.stdout)
+    except Exception:
+        return {"found": False}
+
+
+def scratch_for(out: Path):
+    # a folder every sandboxed app can see: next to the output (never /tmp)
+    return Path(tempfile.mkdtemp(prefix=".render-", dir=str(out.parent)))
+
+
+def x2t(src: Path, out: Path) -> bool:
+    info = env("onlyoffice")
+    fmt = X2T_FORMATS.get(out.suffix.lower().lstrip("."))
+    if not info.get("found") or fmt is None:
+        return False
+    tmp = scratch_for(out)
+    try:
+        task = tmp / "task.xml"
+        fonts = f"<m_sFontDir>{info['font_dir']}</m_sFontDir>" if info.get("font_dir") else ""
+        allf = f"<m_sAllFontsPath>{info['all_fonts']}</m_sAllFontsPath>" if info.get("all_fonts") else ""
+        esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        # a workbook to PDF: without a spreadsheetLayout x2t exports only the active sheet; with it,
+        # every visible sheet, each with its own print area and page setup
+        layout = ""
+        if out.suffix.lower() == ".pdf" and src.suffix.lower() in (".xlsx", ".xlsm", ".xltx", ".xls", ".ods", ".csv"):
+            layout = "<m_sJsonParams>" + esc('{"spreadsheetLayout":{"ignorePrintArea":false}}').replace('"', "&quot;") \
+                     + "</m_sJsonParams>"
+        task.write_text('<?xml version="1.0" encoding="utf-8"?><TaskQueueDataConvert>'
+                        f"<m_sFileFrom>{esc(str(src))}</m_sFileFrom><m_sFileTo>{esc(str(out))}</m_sFileTo>"
+                        f"<m_nFormatTo>{fmt}</m_nFormatTo>{fonts}{allf}<m_sTempDir>{esc(str(tmp))}</m_sTempDir>"
+                        f"{layout}</TaskQueueDataConvert>", encoding="utf-8")
+        r = subprocess.run(info["x2t"] + [str(task)], capture_output=True, text=True, timeout=600)
+        return r.returncode == 0 and out.exists() and out.stat().st_size > 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def libreoffice(src: Path, out: Path) -> bool:
+    info = env("libreoffice")
+    if not info.get("found"):
+        return False
+    tmp = scratch_for(out)
+    try:
+        profile = tmp / "profile"
+        r = subprocess.run(info["run"] + [f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
+                                          "--convert-to", out.suffix.lstrip("."), "--outdir", str(tmp), str(src)],
+                           capture_output=True, text=True, timeout=900)
+        made = tmp / (src.stem + out.suffix)
+        if r.returncode == 0 and made.exists():
+            shutil.move(str(made), str(out))
+            return True
+        return False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def artcraft(src: Path, out: Path) -> bool:
+    app = CRAFT_FOR.get(src.suffix.lower())
+    info = env(app) if app else {}
+    if not info.get("found"):
+        return False
+    if app == "deckcraft":
+        cmd = info["run"] + ["run", "--in", str(src), "--save", str(out)]
+    else:
+        cmd = info["run"] + ["convert", str(src), str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    return r.returncode == 0 and out.exists()
+
+
+FONT_ATTR = re.compile(rb'((?:w:ascii|w:hAnsi|w:cs|w:eastAsia|w:name|typeface)=")([^"+:][^":]*)(")')
+
+
+def no_ccmp_render(src: Path, out: Path, ref):
+    """Some fonts (Cambria) decompose accented letters with the OpenType `ccmp` feature, so the
+    PDF looks right but its text has "senalizacion". LibreOffice accepts "Font:-ccmp" to switch the
+    feature off: render a temporary copy that asks for it (same font, same layout)."""
+    if not env("libreoffice").get("found"):
+        return None
+    tmp = scratch_for(out)
+    try:
+        copy = tmp / src.name
+        with zipfile.ZipFile(src) as zi, zipfile.ZipFile(copy, "w", zipfile.ZIP_DEFLATED) as zo:
+            for it in zi.infolist():
+                d = zi.read(it.filename)
+                if it.filename.endswith(".xml") and re.search(r"(styles|document|fontTable|theme\d*|slide\d+|slideMaster\d+|slideLayout\d+)\.xml$", it.filename):
+                    d = FONT_ATTR.sub(rb"\1\2:-ccmp\3", d)
+                zo.writestr(it, d)
+        trial = tmp / ("fixed" + out.suffix)
+        k = 0
+        for _ in range(2):   # a LibreOffice busy with another conversion can fail once
+            if libreoffice(copy, trial):
+                if has_tracked_changes(src):
+                    k = found_raw(ref, pdf_text(trial) or "")
+                else:
+                    pw = pdf_words(trial)
+                    k = kept(ref, pw) if pw is not None else 0
+                if k >= ACCENTS:
+                    break
+            trial.unlink(missing_ok=True)
+        if k < ACCENTS:
+            return {"fix_failed": "LibreOffice did not render the copy" if not k else f"text still {k} after the fix"}
+        shutil.move(str(trial), str(out))
+        res = {"engine": "libreoffice", "out": str(out), "text_kept": k,
+               "fixed": "accents: the font's ccmp feature was switched off for the PDF (same font; the source file is unchanged)"}
+        n = pages(out)
+        if n is not None:
+            res["pages"] = n
+        return res
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def pages(pdf: Path):
+    if pdf.suffix.lower() != ".pdf" or not shutil.which("pdfinfo"):
+        return None
+    r = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    for line in r.stdout.splitlines():
+        if line.startswith("Pages:"):
+            return int(line.split()[1])
+    return None
+
+
+def main(argv):
+    if len(argv) < 2 or argv[0] in ("-h", "--help"):
+        print(__doc__.strip()); return 0 if argv and argv[0] in ("-h", "--help") else 2
+    src, out = Path(argv[0]).resolve(), Path(argv[1]).resolve()
+    engine = argv[argv.index("--engine") + 1] if "--engine" in argv else "auto"
+    if not src.is_file():
+        print(f"[oo_render] ERROR: input not found: {src}", file=sys.stderr); return 2
+    if src == out:
+        print("[oo_render] ERROR: output must be a different file", file=sys.stderr); return 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    order = {"auto": ["onlyoffice", "libreoffice", "artcraft"]}.get(engine, [engine])
+    funcs = {"onlyoffice": x2t, "libreoffice": libreoffice, "artcraft": artcraft}
+    tried, garbled, best, res = [], [], None, None
+    ref = doc_words(src, rendered=True) if out.suffix.lower() == ".pdf" and kind_of(src) in ("docx", "pptx") else None
+    # tracked changes render as markup: deleted text shows too, glued to the inserted words
+    marked = bool(ref) and has_tracked_changes(src)
+    if marked:
+        ref = doc_words(src, "markup", rendered=True)
+    keep = out.with_name(f".render-best-{os.getpid()}{out.suffix}")
+    for e in order:
+        if e not in funcs:
+            print(f"[oo_render] ERROR: unknown engine {e}", file=sys.stderr); return 2
+        tried.append(e)
+        if not funcs[e](src, out):
+            continue
+        res = {"engine": e, "out": str(out)}
+        n = pages(out)
+        if n is not None:
+            res["pages"] = n
+        if ref:
+            pw = pdf_words(out)
+            if pw is not None:
+                res["text_kept"] = found_raw(ref, pdf_text(out) or "") if marked else kept(ref, pw)
+                # the page can look right while its text layer (copy, search) lost the accents
+                if res["text_kept"] < ACCENTS and found_squeezed(ref, pdf_text(out) or "") >= ACCENTS:
+                    res["accents_lost"] = True
+                # only accents missing is not garbled text (short documents fall below GARBLED fast)
+                if res["text_kept"] < GARBLED and not res.get("accents_lost") and engine == "auto":
+                    # garbled glyphs or spacing (and a layout to match): try every engine, keep the best
+                    garbled.append(f"{e} ({res['text_kept']})")
+                    if best is None or res["text_kept"] > best["text_kept"]:
+                        shutil.move(str(out), str(keep)); best = res
+                    else:
+                        out.unlink(missing_ok=True)
+                    continue
+        best = None
+        keep.unlink(missing_ok=True)
+        break
+    else:
+        res = best
+        if best is not None:
+            shutil.move(str(keep), str(out))
+            garbled = [g for g in garbled if not g.startswith(best["engine"] + " ")]
+    if res is not None and res.get("accents_lost") and engine in ("auto", "libreoffice"):
+        fixed = no_ccmp_render(src, out, ref)
+        if fixed and fixed.get("fix_failed"):
+            res["fix_failed"] = fixed["fix_failed"]
+        elif fixed:
+            res, garbled = fixed, []
+    if res is not None and (best is None or res is best or res.get("fixed")) and Path(res["out"]).exists():
+        if garbled:
+            res["warning"] = "garbled text with " + ", ".join(garbled) + f"; rendered with {res['engine']} instead"
+        if res.get("accents_lost"):
+            res["warning"] = (res["warning"] + "; " if res.get("warning") else "") + (
+                "the PDF looks right but its text layer drops accents (copy, search and screen readers"
+                " get 'pinguino' for 'pingüino'); it comes from the font (seen with Cambria in every engine)")
+        elif ref and res.get("text_kept", 1) < GARBLED and not garbled:
+            res["warning"] = "the PDF text differs from the document text (garbled render or missing fonts)"
+        print("RESULT_OK " + json.dumps(res, ensure_ascii=False))
+        return 0
+    print(f"[oo_render] ERROR: no engine could render {src.name} (tried: {', '.join(tried)})", file=sys.stderr)
+    return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

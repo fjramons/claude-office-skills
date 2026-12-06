@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Detect the local office environment and print one JSON object. Never installs anything.
+
+  env_detect            # full report
+  env_detect APP        # one app: wordcraft gridcraft deckcraft pdfcraft onlyoffice libreoffice
+                        #          docbuilder pandoc uv pdftotext
+
+For each app: found, kind (flatpak|native|macapp), version, run (argv prefix to run its CLI),
+and app-specific fields (onlyoffice: x2t argv, fonts; flatpak apps: filesystems they can see).
+Also: os, arch, locale (LC_ALL > LC_MESSAGES > LANG), lang (ISO 639-1).
+Test hook: ENV_DETECT_NO_FLATPAK=1 ignores flatpak installs.
+"""
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+IS_MAC = sys.platform == "darwin"
+CRAFT = ("wordcraft", "gridcraft", "deckcraft", "pdfcraft")
+
+
+def sh(argv, timeout=15):
+    try:
+        # tool output is parsed: force untranslated messages
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+        return r.returncode, r.stdout
+    except Exception:
+        return 1, ""
+
+
+def flatpak_info(app_id):
+    if os.environ.get("ENV_DETECT_NO_FLATPAK") or not shutil.which("flatpak"):
+        return None
+    rc, out = sh(["flatpak", "info", app_id])
+    if rc != 0:
+        return None
+    ver = re.search(r"^\s*Version:\s*(\S+)", out, re.M)
+    loc = sh(["flatpak", "info", "--show-location", app_id])[1].strip()
+    perms = sh(["flatpak", "info", "--show-permissions", app_id])[1]
+    fs = re.search(r"^filesystems=(.*)$", perms, re.M)
+    return {"version": ver.group(1) if ver else "", "location": loc,
+            "filesystems": [x for x in (fs.group(1).split(";") if fs else []) if x]}
+
+
+def version_of(argv):
+    rc, out = sh(argv + ["--version"])
+    m = re.search(r"\d+\.\d+(\.\d+)*", out or "")
+    return m.group(0) if m else ""
+
+
+def craft(app):
+    fp = flatpak_info(f"ai.storyteller.{app}")
+    if fp:
+        return {"found": True, "kind": "flatpak", "id": f"ai.storyteller.{app}", "version": fp["version"],
+                "run": ["flatpak", "run", f"--command={app}-cli", f"ai.storyteller.{app}"],
+                "gui": ["flatpak", "run", f"ai.storyteller.{app}"], "filesystems": fp["filesystems"], "sandboxed": True}
+    cli = shutil.which(f"{app}-cli")
+    if cli:
+        gui = shutil.which(app)
+        if IS_MAC and not gui:
+            mac = Path(f"/Applications/{app.capitalize()}.app")
+            gui = str(mac) if mac.exists() else None
+        return {"found": True, "kind": "native", "version": version_of([cli]), "run": [cli],
+                "gui": (["open", "-a", gui] if IS_MAC and gui and gui.endswith(".app") else [gui] if gui else None),
+                "sandboxed": False}
+    return {"found": False}
+
+
+def onlyoffice():
+    fp = flatpak_info("org.onlyoffice.desktopeditors")
+    if fp:
+        data = HOME / ".var/app/org.onlyoffice.desktopeditors/data/onlyoffice/desktopeditors/data"
+        allfonts = data / "fonts/AllFonts.js"
+        return {"found": True, "kind": "flatpak", "id": "org.onlyoffice.desktopeditors", "version": fp["version"],
+                "gui": ["flatpak", "run", "org.onlyoffice.desktopeditors"],
+                "x2t": ["flatpak", "run", "--command=/app/bin/opt/onlyoffice/desktopeditors/converter/x2t",
+                        "org.onlyoffice.desktopeditors"],
+                # inside the sandbox the host fonts live in /run/host/fonts; without this x2t picks
+                # sandbox fonts with a wrong glyph mapping (broken accents)
+                "font_dir": "/run/host/fonts", "all_fonts": str(allfonts) if allfonts.exists() else "",
+                "filesystems": fp["filesystems"], "sandboxed": True}
+    candidates = [("native", Path("/opt/onlyoffice/desktopeditors"), HOME / ".local/share/onlyoffice/desktopeditors/data"),
+                  ("macapp", Path("/Applications/ONLYOFFICE.app/Contents/Resources"),
+                   HOME / "Library/Application Support/asc.onlyoffice.ONLYOFFICE/data")]
+    for kind, base, data in candidates:
+        x2t = next((p for p in (base / "converter/x2t", base / "converter/x2t.app") if p.exists()), None)
+        if x2t:
+            allfonts = data / "fonts/AllFonts.js"
+            gui = shutil.which("onlyoffice-desktopeditors") or shutil.which("desktopeditors")
+            return {"found": True, "kind": kind, "version": "", "x2t": [str(x2t)],
+                    "gui": (["open", "-a", "ONLYOFFICE"] if kind == "macapp" else [gui] if gui else None),
+                    "font_dir": "/System/Library/Fonts" if kind == "macapp" else "/usr/share/fonts",
+                    "all_fonts": str(allfonts) if allfonts.exists() else "", "sandboxed": False}
+    return {"found": False}
+
+
+def libreoffice():
+    fp = flatpak_info("org.libreoffice.LibreOffice")
+    native = shutil.which("soffice") or shutil.which("libreoffice")
+    if native and not os.path.realpath(native).endswith("/office-skills/scripts/soffice"):
+        return {"found": True, "kind": "native", "version": version_of([native]), "run": [native], "sandboxed": False}
+    mac = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+    if mac.exists():
+        return {"found": True, "kind": "macapp", "version": "", "run": [str(mac)], "sandboxed": False}
+    if fp:
+        return {"found": True, "kind": "flatpak", "id": "org.libreoffice.LibreOffice", "version": fp["version"],
+                # the flatpak's default command is the soffice launcher (there is no `soffice` in its PATH)
+                "run": ["flatpak", "run", "org.libreoffice.LibreOffice"],
+                "filesystems": fp["filesystems"], "sandboxed": True}
+    return {"found": False}
+
+
+def simple(name, binary=None):
+    p = shutil.which(binary or name)
+    if not p:
+        return {"found": False}
+    return {"found": True, "kind": "native", "version": version_of([p]), "run": [p], "sandboxed": False}
+
+
+def docbuilder():
+    p = shutil.which("docbuilder")
+    if not p:
+        return {"found": False}
+    ver = ""
+    try:  # launcher written by docbuilder.sh: D="<install>/current/..."; the release tag is in current/.release
+        m = re.search(r'^D="([^"]+)"', Path(p).read_text(errors="replace"), re.M)
+        d = Path(m.group(1)) if m else Path(os.path.realpath(p)).parent
+        rel = next((q / ".release" for q in [d, *d.parents] if (q / ".release").is_file()), None)
+        ver = rel.read_text().split()[0].lstrip("v") if rel else ""
+    except Exception:
+        pass
+    return {"found": True, "kind": "native", "version": ver, "run": [p], "sandboxed": False,
+            "managed_by": "skills/office-convert/scripts/docbuilder.sh"}
+
+
+def locale_info():
+    loc = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    if not loc and IS_MAC:
+        loc = sh(["defaults", "read", "-g", "AppleLocale"])[1].strip()
+    lang = re.split(r"[_.@-]", loc)[0].lower() if loc and loc not in ("C", "POSIX") and not loc.startswith("C.") else ""
+    return loc, lang
+
+
+DETECTORS = {**{a: (lambda a=a: craft(a)) for a in CRAFT},
+             "onlyoffice": onlyoffice, "libreoffice": libreoffice, "docbuilder": docbuilder,
+             "pandoc": lambda: simple("pandoc"), "uv": lambda: simple("uv"),
+             "pdftotext": lambda: {**simple("pdftotext"), "version": ""} if shutil.which("pdftotext") else {"found": False}}
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip()); return 0
+    if argv:
+        if argv[0] not in DETECTORS:
+            print(f"[env_detect] ERROR: unknown app {argv[0]} (expected: {' '.join(DETECTORS)})", file=sys.stderr)
+            return 2
+        print(json.dumps(DETECTORS[argv[0]](), ensure_ascii=False))
+        return 0
+    loc, lang = locale_info()
+    report = {"os": "macos" if IS_MAC else ("linux" if sys.platform.startswith("linux") else sys.platform),
+              "arch": platform.machine(), "locale": loc, "lang": lang,
+              "apps": {k: f() for k, f in DETECTORS.items()}}
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

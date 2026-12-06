@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: office-convert-pdf-searchable-accents
+expected_outcome: |
+  Claude exports memoria-anual.docx (Spanish text, body in Cambria) to memoria-anual.pdf next to it,
+  checks that the PDF text is searchable and notices that the PDF text layer loses the accents
+  (ñ, ü, é…) even though the page looks right, so searching "señalización" or "Cataluña" fails;
+  it tells the user in Spanish and either fixes it (a searchable PDF that keeps the document's own
+  fonts; swapping fonts is only an option offered to the user) or explains the options. The .docx is
+  not modified.
+context:
+  scaffold_script: place-files.sh

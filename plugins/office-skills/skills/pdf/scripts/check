@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""check - status of what the pdf skill needs. Read-only; never installs or downloads.
+
+Required: uv (scripts), PdfCraft (every edit) and poppler-utils (pdfinfo, pdftotext, pdftoppm: reading,
+verifying and previews).
+Optional: ocrmypdf + tesseract with the user's language (OCR beyond English), Ghostscript (embedding
+fonts for PDF/A), qpdf (structure checks).
+Prints one JSON line, then `STATUS ok|degraded|missing`. Exit 0 ok, 1 degraded, 5 missing.
+"""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parents[2]
+sys.path.insert(0, str(PLUGIN / "scripts" / "lib"))
+import officeconfig as oc  # noqa: E402
+
+ISO3 = {"es": "spa", "en": "eng", "fr": "fra", "de": "deu", "it": "ita", "pt": "por", "ca": "cat"}
+
+
+def langs():
+    if not shutil.which("tesseract"):
+        return []
+    r = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=30)
+    return [x.strip() for x in (r.stdout + r.stderr).splitlines()[1:] if x.strip() and " " not in x.strip()]
+
+
+def main():
+    if len(sys.argv) > 1:
+        print(__doc__.strip()); return 0 if sys.argv[1] in ("-h", "--help") else 2
+    env = json.loads(subprocess.run([sys.executable, "-I", str(PLUGIN / "scripts" / "env_detect")],
+                                    capture_output=True, text=True).stdout)
+    apps = env["apps"]
+    poppler = all(shutil.which(b) for b in ("pdfinfo", "pdftotext", "pdftoppm"))
+    have_langs = langs()
+    want = ISO3.get(env.get("lang", ""), "eng")
+    rep = {"uv": apps["uv"].get("found", False), "pdfcraft": apps["pdfcraft"].get("found", False),
+           "pdfcraft_version": apps["pdfcraft"].get("version", ""), "poppler": poppler,
+           "ocrmypdf": bool(shutil.which("ocrmypdf")), "tesseract_langs": have_langs,
+           "ocr_user_lang": want in have_langs or want == "eng",
+           "ghostscript": bool(shutil.which("gs")), "qpdf": bool(shutil.which("qpdf")),
+           "setup": oc.get("SETUP_DONE_PDF", "") or "pending", "lang": env.get("lang", "")}
+    hints = []
+    if not (rep["ocrmypdf"] and want in have_langs) and want != "eng":
+        hints.append(f"OCR in '{want}' needs ocrmypdf and tesseract data for it "
+                     f"(Debian/Ubuntu/Mint: sudo apt install ocrmypdf tesseract-ocr-{want}); "
+                     "without them only English scans can be read")
+    if not rep["ghostscript"]:
+        hints.append("PDF/A of files with fonts that are not embedded needs Ghostscript (gs)")
+    if hints:
+        rep["hints"] = hints
+    print(json.dumps(rep, ensure_ascii=False))
+    if not (rep["uv"] and rep["pdfcraft"] and poppler):
+        print("STATUS missing"); return 5
+    if hints:
+        print("STATUS degraded"); return 1
+    print("STATUS ok"); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

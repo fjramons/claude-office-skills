@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-long-numbered-template
+expected_outcome: |
+  A .docx on the full template: cover filled (title, author, version 1.0, sample subtitle removed), numbered headings (1, 1.1...) with the template's Aptos styles, a TOC spanning several pages whose page numbers all match the real pages, body paragraphs and table cells not numbered, Spanish language and date, back cover on its own page; inputs untouched; answer in Spanish.
+context:
+  scaffold_script: place-files.sh

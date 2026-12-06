@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""check - status of what the slides skill needs. Read-only; never installs or downloads.
+
+Required: uv and pandoc (md2deck, pptx_ops, pptx_fix), DeckCraft (new decks).
+Optional: a render engine (deck_preview; ONLYOFFICE is the closest to PowerPoint), an SVG
+renderer for PNG fallbacks (rsvg-convert or Inkscape), the corporate template set in
+OFFICE_TEMPLATE_PPTX, the media-skills plugin (inkscape, blender, kdenlive) for artwork and video.
+Prints one JSON line, then `STATUS ok|degraded|missing`. Exit 0 ok, 1 degraded, 5 missing.
+"""
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parents[2]
+sys.path.insert(0, str(PLUGIN / "scripts" / "lib"))
+import officeconfig as oc  # noqa: E402
+
+
+def main():
+    if len(sys.argv) > 1:
+        print(__doc__.strip()); return 0 if sys.argv[1] in ("-h", "--help") else 2
+    env = json.loads(subprocess.run([sys.executable, "-I", str(PLUGIN / "scripts" / "env_detect")],
+                                    capture_output=True, text=True).stdout)
+    apps = env["apps"]
+    have = {k: apps[k].get("found", False) for k in apps}
+    engines = [e for e, k in (("onlyoffice", "onlyoffice"), ("libreoffice", "libreoffice"), ("artcraft", "deckcraft")) if have[k]]
+    svg = "rsvg-convert" if shutil.which("rsvg-convert") else "inkscape" if shutil.which("inkscape") else ""
+    if not svg and shutil.which("flatpak"):
+        r = subprocess.run(["flatpak", "info", "org.inkscape.Inkscape"], capture_output=True, text=True)
+        svg = "inkscape (flatpak)" if r.returncode == 0 else ""
+    tpl = oc.get("OFFICE_TEMPLATE_PPTX", "")
+    media = any((Path.home() / ".claude" / "plugins").glob("**/media-skills/**/inkscape/SKILL.md"))
+    rep = {"uv": have["uv"], "pandoc": have["pandoc"], "deckcraft": have["deckcraft"],
+           "deckcraft_version": apps["deckcraft"].get("version", ""), "render_engines": engines,
+           "svg_renderer": svg, "template_pptx": tpl, "template_exists": bool(tpl) and Path(tpl).expanduser().is_file(),
+           "media_skills": media, "setup": oc.get("SETUP_DONE_SLIDES", "") or "pending", "lang": env.get("lang", "")}
+    print(json.dumps(rep, ensure_ascii=False))
+    if not (have["uv"] and have["pandoc"] and have["deckcraft"]):
+        print("STATUS missing"); return 5
+    if not (engines and svg) or (tpl and not rep["template_exists"]):
+        print("STATUS degraded"); return 1
+    print("STATUS ok"); return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

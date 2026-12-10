@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: office-convert-readme-field-toc-template
+expected_outcome: |
+  A .docx on the full template made with md2docx: the README's H1 becomes the cover title and is not repeated in the body, the README's own "Contents" list is not copied (the template TOC is rebuilt with 1. Scope, 2. Plan, 2.1 Rollback, 3. Risks), the template's note for authors ("Update this table...") is removed or at least pointed out to the user, Author and Last modified by are Alex Rivera (not "Template Author"), no version or subtitle is invented, and the answer is in English.
+context:
+  scaffold_script: place-files.sh

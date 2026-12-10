@@ -24,9 +24,12 @@ not visible.
 - **Symlinks that leave a granted folder dangle.** If `~/Sync` is a link to `/mnt/disk/Sync`,
   granting `home` is not enough: grant `/mnt/disk/Sync` too.
 - **MCP roots must exist** before the server starts; `mcp-launch` creates `OFFICE_WORK_DIR`.
-- **OnlyOffice's converter (x2t) inside the Flatpak** must be told to use the host fonts
-  (`/run/host/fonts`); otherwise it picks sandbox fonts with a wrong glyph mapping (broken accents).
-  `oo_render` does this.
+- **OnlyOffice's converter (x2t) inside the Flatpak** must be given a font folder; without one
+  it picks sandbox fonts with a wrong glyph mapping (broken accents). The right one is OnlyOffice's
+  own font index folder (`~/.var/app/org.onlyoffice.desktopeditors/data/onlyoffice/desktopeditors/data/fonts`),
+  which covers system, `/usr/local` and user fonts; `/run/host/fonts` covers only `/usr/share/fonts`.
+  `env_detect` picks it and `oo_render` uses it. A newly installed font appears there once
+  OnlyOffice has been opened.
 - **LibreOffice Flatpak** has no `soffice` in the host `PATH`. `scripts/soffice` runs whichever
   LibreOffice exists. If other tools (for example the built-in docx/xlsx/pptx skills) need
   `soffice`, **copy** it (a link would break when the plugin updates):

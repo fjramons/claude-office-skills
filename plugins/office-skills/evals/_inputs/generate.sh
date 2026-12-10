@@ -106,6 +106,53 @@ PY
     pandoc "$DEST/acta-reunion.docx" -o "$DEST/.md.md" && pandoc "$DEST/.md.md" -o "$DEST/acta-reunion-convertida.docx"
     rm -f "$DEST/.md.md"
     ;;
+  office-convert-readme-field-toc-template)
+    # a GitHub README (H1 title, manual contents, #anchor links, SVG figure with its PNG) and a
+    # company template whose TOC is a bare field followed by guidance for authors
+    tpl "$DEST/company-template.docx" --field-toc
+    mkdir -p "$DEST/assets"
+    uv run -q --with "pillow>=10,<13" python3 -c 'import sys; from PIL import Image; Image.new("RGB", (1200, 500), "navy").save(sys.argv[1])' "$DEST/assets/architecture.png"
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500"/>\n' > "$DEST/assets/architecture.svg"
+    cat > "$DEST/README.md" <<'EOF'
+# Payments service: platform migration
+
+> **In short.** How the payments service moves to the new container platform.
+
+## Contents
+
+- [Payments service: platform migration](#payments-service-platform-migration)
+  - [1. Scope](#1-scope)
+  - [2. Plan](#2-plan)
+  - [3. Risks](#3-risks)
+
+## 1. Scope
+
+The service, its database and its two batch jobs. See [3. Risks](#3-risks) before planning.
+
+![Target architecture](assets/architecture.svg)
+
+## 2. Plan
+
+1. **Prepare.** Before the window:
+   - Mirror the images.
+   - Open the firewall flows.
+2. **Cut over.** Stop writes, sync, switch DNS.
+
+### 2.1 Rollback
+
+Switch DNS back; the old platform stays untouched until sign-off.
+
+## 3. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Long final sync | Incremental pre-copy |
+| DNS caching | Lower the TTL a day before |
+
+- Certificates expire in March.
+  - Renew them before the cutover.
+EOF
+    ;;
   office-convert-long-numbered-template)
     # Microsoft 365-style template (Aptos, numbered headings) and a long report: the TOC spans
     # two pages and the headings land on many different pages

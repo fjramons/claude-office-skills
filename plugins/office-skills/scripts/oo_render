@@ -6,7 +6,7 @@ OUT extension picks the format: pdf (default use), docx/xlsx/pptx/odt/ods/odp/tx
 Engine order with auto: OnlyOffice x2t (closest to MS Office layout) > LibreOffice headless >
 the matching ArtCraft CLI. Use it for previews, PDF exports and fidelity checks.
 PDF from a .docx/.pptx: the PDF text is compared with the document's own text; if an engine
-garbles it (x2t does with some fonts, e.g. Aptos: wrong glyphs), the next engine is tried and the
+garbles it (wrong glyphs, or a font x2t cannot see), the next engine is tried and the
 result carries a "warning". --engine forces one engine and skips that fallback.
 Last line: RESULT_OK {"engine","out","pages"?,"text_kept"?,"warning"?}.
 Exit codes: 1 failed, 2 usage, 5 no engine.

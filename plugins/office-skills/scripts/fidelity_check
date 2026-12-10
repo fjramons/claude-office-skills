@@ -174,6 +174,15 @@ def main():
     if len(args) != 2:
         print(__doc__); sys.exit(2)
     orig, res = args
+    for p in (orig, res):
+        if not Path(p).is_file():
+            print(f"[fidelity_check] ERROR: not found: {p}", file=sys.stderr); sys.exit(2)
+        if not kind_of(p) or not zipfile.is_zipfile(p):
+            # a PDF (or any other format) is not an office package: say so instead of a traceback
+            print(f"[fidelity_check] ERROR: {p} is not a .docx/.xlsx/.pptx package; fidelity_check compares "
+                  "two office documents. For a PDF made from a document, the text check is oo_render's "
+                  "text_kept (it compares the PDF text with the document's own text).", file=sys.stderr)
+            sys.exit(2)
     a, b = inventory(orig), inventory(res)
     lost = {k: [a[k], b.get(k, 0)] for k in a if a[k] > b.get(k, 0)}
     gained = {k: [a.get(k, 0), b[k]] for k in b if b[k] > a.get(k, 0)}

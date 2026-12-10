@@ -42,8 +42,8 @@ inspection, rendering and live work.
 
 | Engine | Speed | Layout vs. Word | Notes |
 |---|---|---|---|
-| OnlyOffice `x2t` | ~1 s per document | closest | needs `m_sFontDir=/run/host/fonts` in a Flatpak; does not refresh fields (TOC, DATE); **garbles the Aptos family** (Microsoft 365 default font; wrong glyphs or substitution even when installed) — every other Microsoft font tested renders fine (Calibri, Cambria, Consolas, Candara, Corbel, Constantia, Arial, Times New Roman, Georgia, Verdana, Trebuchet MS, Courier New, Segoe UI) |
-| LibreOffice headless | several s | good | separate user profile per run so it does not clash with an open LibreOffice; renders Aptos correctly — `oo_render` falls back to it when the x2t text is garbled |
+| OnlyOffice `x2t` | ~1 s per document | closest | `m_sFontDir` must be OnlyOffice's own font index folder (its `fonts` folder, with `AllFonts.js` and `font_selection.bin`; rebuilt when the editors start): with `/run/host/fonts` it sees only `/usr/share/fonts` and draws fonts in `/usr/local/share/fonts` or `~/.local/share/fonts` (e.g. Aptos, corporate fonts) with a substitute, text glued; does not refresh fields (TOC, DATE) — Microsoft fonts tested render fine (Calibri, Cambria, Consolas, Candara, Corbel, Constantia, Arial, Times New Roman, Georgia, Verdana, Trebuchet MS, Courier New, Segoe UI) |
+| LibreOffice headless | several s | good | separate user profile per run so it does not clash with an open LibreOffice; `oo_render` falls back to it when the x2t text is garbled |
 | ArtCraft CLI (`convert`, DeckCraft `run --save`) | fast | depends on the alpha | last resort |
 
 **Spanish and other accented text** (á é í ó ú, ñ, ç, ü, « », ¿ ¡, in body, tables, headings,

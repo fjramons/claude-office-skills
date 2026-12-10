@@ -207,6 +207,10 @@ if sec fidelity; then
   if make_inputs; then
     cp "$TPL" "$WORK/same.docx"
     out=$("$HERE/fidelity_check" "$TPL" "$WORK/same.docx" --no-render); [[ $? -eq 0 && $out == *RESULT_OK* ]] && ok "fidelity.identical" || ko "fidelity.identical" "$out"
+    # a PDF is not an office package: clear message pointing at oo_render, exit 2, no traceback
+    printf '%%PDF-1.4\n%%%%EOF\n' > "$WORK/export.pdf"
+    out=$("$HERE/fidelity_check" "$TPL" "$WORK/export.pdf" --no-render 2>&1); rc=$?
+    [[ $rc -eq 2 && $out == *oo_render* && $out != *Traceback* ]] && ok "fidelity.pdf-refused-clearly" || ko "fidelity.pdf-refused-clearly" "rc=$rc $out"
     if command -v pandoc >/dev/null; then
       pandoc "$MD" -o "$WORK/plain.docx"
       out=$("$HERE/fidelity_check" "$TPL" "$WORK/plain.docx" --no-render); rc=$?
@@ -299,6 +303,19 @@ for f in ("Aptos", "Cambria"):
 PY
     out=$("$HERE/fidelity_check" "$WORK/nofont.docx" "$WORK/nofont.docx" --no-render)
     printf '%s' "$out" | jq_ '"Imaginary Font Zz" in d.get("fonts_missing",[])' && ok "fonts.missing-reported" || ko "fonts.missing-reported" "$out"
+    # a font named by its PostScript name (as PowerPoint themes do: "BrandSans-Regular") is installed
+    ps=$(fc-list -f '%{postscriptname}\n' 2>/dev/null | awk '/-/ && !/[\\"]/ {print; exit}')
+    if [[ -n $ps ]]; then
+      uv run -q --with "python-docx>=1.1,<2" python3 - "$WORK/psname.docx" "$ps" <<'PY' >/dev/null 2>&1
+import sys
+from docx import Document
+d = Document(); r = d.add_paragraph().add_run("hola mundo"); r.font.name = sys.argv[2]; d.save(sys.argv[1])
+PY
+      out=$("$HERE/fidelity_check" "$WORK/psname.docx" "$WORK/psname.docx" --no-render)
+      printf '%s' "$out" | PS_NAME=$ps jq_ '__import__("os").environ["PS_NAME"] not in (d.get("fonts_missing") or [])' \
+        && ok "fonts.postscript-name-installed" \
+        || ko "fonts.postscript-name-installed" "$ps: $out"
+    else sk "fonts.postscript-name-installed" "no installed font with a PostScript name"; fi
     # a refreshed DATE field is not lost text
     python3 - "$TPL" "$WORK/refreshed.docx" <<'PY'
 import sys, zipfile
@@ -315,6 +332,13 @@ PY
       out=$("$HERE/oo_render" "$WORK/msfonts.docx" "$WORK/msfonts.pdf" 2>&1)
       printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.9' && ok "fonts.render-never-garbled" || ko "fonts.render-never-garbled" "$out"
     else sk "fonts.render-never-garbled" "needs OnlyOffice and the Aptos fonts"; fi
+    # x2t sees every installed font (not only /usr/share/fonts): Aptos is drawn with Aptos
+    if found onlyoffice && command -v pdffonts >/dev/null && [[ $(fc-list : family | grep -ci '^aptos') -gt 0 ]]; then
+      out=$("$HERE/oo_render" "$WORK/accents-Aptos.docx" "$WORK/aptos-x2t.pdf" --engine onlyoffice 2>&1)
+      pdffonts "$WORK/aptos-x2t.pdf" 2>/dev/null | grep -qi 'aptos' && printf '%s' "$out" | jq_ 'd.get("text_kept",0)>=0.98' \
+        && ok "fonts.x2t-sees-installed-fonts" \
+        || ko "fonts.x2t-sees-installed-fonts" "$out (open and close OnlyOffice once to rebuild its font index)"
+    else sk "fonts.x2t-sees-installed-fonts" "needs OnlyOffice, pdffonts and the Aptos fonts"; fi
     # Spanish accents: with Aptos the PDF text keeps them; with Cambria the page is right but the
     # text layer loses them in every engine, and oo_render says so
     if [[ $(fc-list : family | grep -ci '^Aptos') -gt 0 ]]; then
@@ -365,6 +389,88 @@ PY
     # month name in Spanish whatever today is (the template's picture is "d MMMM yyyy")
     printf '%s' "$x" | grep -qiE 'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre' && ok "md2docx.lang-date" || ko "md2docx.lang-date" "date not in Spanish"
   else sk "md2docx.numbered-headings-long-toc" "uv or pandoc not installed"; fi
+fi
+
+# ------------------------------------------------------------------ md2docx: bare-field TOC template + GitHub-style Markdown
+if sec md2docx; then
+  if command -v uv >/dev/null && command -v pandoc >/dev/null; then
+    G="$WORK/gfm"; mkdir -p "$G/assets"
+    uv run -q --script "$PLUGIN/evals/_inputs/make_template.py" "$G/field-toc.docx" --field-toc >/dev/null 2>&1
+    uv run -q --with "pillow>=10,<13" python3 -c 'import sys; from PIL import Image; Image.new("RGB", (1200, 500), "navy").save(sys.argv[1])' "$G/assets/fig.png" >/dev/null 2>&1
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500"/>\n' > "$G/assets/fig.svg"
+    cat > "$G/README.md" <<'EOF'
+# Service migration: overview
+
+> **In short.** A GitHub-style README.
+
+## Contents
+
+- [Service migration: overview](#service-migration-overview)
+  - [1. Scope](#1-scope)
+  - [2. Steps](#2-steps)
+
+## 1. Scope
+
+See [2. Steps](#2-steps) and `inline code`.
+
+![The figure](assets/fig.svg)
+
+## 2. Steps
+
+1. **Discover.** Read-only scan:
+   - Inventory.
+   - Classify.
+2. **Migrate.** Move it.
+
+- Top bullet.
+  - Nested bullet.
+
+1. Another numbered list.
+2. Second item.
+
+### 2.1 Notes
+
+Back to [1. Scope](#1-scope).
+EOF
+    out=$(uv run -q --script "$SK/office-convert/scripts/md2docx.py" "$G/README.md" "$G/field-toc.docx" -o "$G/out.docx" \
+          --h1-title --set "DOCUMENT TITLE={title}" --author "QA Writer" --drop-paragraph "Update this table" 2>&1)
+    printf '%s' "$out" | jq_ 'd["toc"]=="rebuilt" and d.get("toc_field_wrapped") and d["headings"]==3 and d.get("manual_toc_dropped") and d.get("h1_title")=="Service migration: overview"' \
+      && ok "md2docx.field-toc-rebuilt" || ko "md2docx.field-toc-rebuilt" "$(printf '%s' "$out" | tail -2 | head -c 400)"
+    python3 - "$G/out.docx" <<'PY' > "$G/checks.txt"
+import re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); d = z.read("word/document.xml").decode()
+core = z.read("docProps/core.xml").decode(); num = z.read("word/numbering.xml").decode()
+foot = "".join(z.read(n).decode() for n in z.namelist() if re.match(r"word/footer\d*\.xml", n))
+toc = re.search(r"<w:sdt>.*?Table of Contents.*?</w:sdt>", d, re.S)
+toc_text = "".join(re.findall(r"<w:t[^>]*>([^<]*)", toc.group(0))) if toc else ""
+pic = [p for p in re.findall(r"<w:p[ >].*?</w:p>", d, re.S) if "<w:drawing>" in p]
+c = {
+  "toc-lists-heading-1": "1. Scope" in toc_text and "2.1 Notes" in toc_text,
+  "toc-field-code-kept": '\\o "2-3"' in d and '\\t "Heading 1,1"' in d,
+  "field-toc-fields-closed": d.count('fldCharType="begin"') == d.count('fldCharType="end"'),
+  "author-guidance-dropped": "Update this table" not in d,
+  "cover-title-from-h1": "Service migration: overview" in d and "DOCUMENT TITLE" not in d,
+  "github-anchors-resolve": len([a for a in re.findall(r'w:hyperlink [^>]*w:anchor="([^"]+)"', d) if not a.startswith("_Toc")]) >= 2 and
+      set(re.findall(r'w:hyperlink [^>]*w:anchor="([^"]+)"', d)) <= set(re.findall(r'w:bookmarkStart [^>]*w:name="([^"]+)"', d)),
+  "svg-as-png": any(n.endswith(".png") for n in z.namelist() if n.startswith("word/media/")),
+  "picture-not-cropped": bool(pic) and all('w:lineRule="auto"' in p for p in pic),
+  "template-bullets": 'w:pStyle w:val="ListBullet"' in d and 'w:pStyle w:val="ListBullet2"' in d,
+  "bullets-under-numbers-nest": len(re.findall(r'<w:p[ >](?:(?!</w:p>).)*?>Inventory\.<', d, re.S)) == 1 and
+      "<w:numPr>" in re.findall(r'<w:p[ >](?:(?!</w:p>).)*?Inventory\.', d, re.S)[-1],
+  "no-duplicate-level-overrides": all(len(v) == len(set(v)) for v in (re.findall(r'lvlOverride w:ilvl="(\d)"', m)
+      for m in re.findall(r"<w:num .*?</w:num>", num, re.S))),
+  "time-field-refreshed": "01.01.2000" not in foot,
+  "author-set": "<dc:creator>QA Writer<" in core and "<cp:lastModifiedBy>QA Writer<" in core and "Template Author" not in core,
+}
+for k, v in c.items():
+    print(("PASS" if v else "FAIL"), k)
+PY
+    while read -r st name; do [[ $st == PASS ]] && ok "md2docx.$name" || ko "md2docx.$name" "see $G/out.docx"; done < "$G/checks.txt"
+    out=$(uv run -q --script "$SK/office-convert/scripts/md2docx.py" "$G/README.md" "$G/field-toc.docx" -o "$G/noauthor.docx" --render-cmd true 2>&1)
+    core=$(python3 -c 'import zipfile,sys;print(zipfile.ZipFile(sys.argv[1]).read("docProps/core.xml").decode())' "$G/noauthor.docx")
+    printf '%s' "$out" | jq_ 'd.get("template_author_cleared") and d.get("template_text_before_body")' && [[ $core != *"Template Author"* ]] \
+      && ok "md2docx.template-author-cleared-and-guidance-warned" || ko "md2docx.template-author-cleared-and-guidance-warned" "$(printf '%s' "$out" | tail -1 | head -c 300)"
+  else sk "md2docx.field-toc-rebuilt" "uv or pandoc not installed"; fi
 fi
 
 # ------------------------------------------------------------------ word: docx_ops.py (minimal XML edits)
@@ -774,7 +880,7 @@ fi
 # ------------------------------------------------------------------ internal language: English only
 if sec lang; then
   hits=$(grep -rlP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$PLUGIN" --include='*.md' --include='*.py' --include='*.sh' --include='*.json' \
-         --exclude-dir=evals 2>/dev/null; grep -lP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$HERE"/env_detect "$HERE"/office-config "$HERE"/mcp-launch \
+         --exclude-dir=evals --exclude-dir='*-workspace' 2>/dev/null; grep -lP '[áéíóúñÁÉÍÓÚÑ¿¡]' "$HERE"/env_detect "$HERE"/office-config "$HERE"/mcp-launch \
          "$HERE"/oo_render "$HERE"/open_guard "$HERE"/fidelity_check "$HERE"/soffice 2>/dev/null)
   # SKILL.md descriptions may carry Spanish example triggers in the frontmatter only
   bad=""

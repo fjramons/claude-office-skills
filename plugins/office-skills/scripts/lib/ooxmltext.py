@@ -118,12 +118,23 @@ def doc_fonts(path):
 
 
 def installed_families():
-    """Lower-case font family names known to fontconfig, or None when fc-list is missing."""
+    """Lower-case font family and PostScript names known to fontconfig, or None when fc-list is
+    missing. Documents made on Windows or macOS often name a font by its PostScript name (a
+    PowerPoint theme with "BrandSans-Regular" for the family "Brand Sans")."""
     try:
-        out = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=30).stdout
+        # -f prints the names as they are (the default output escapes "-", "_" and ":")
+        out = subprocess.run(["fc-list", "-f", "%{family}\\t%{postscriptname}\\n"], capture_output=True,
+                             text=True, timeout=30).stdout
     except Exception:
         return None
-    return {f.strip().lower() for line in out.splitlines() for f in line.split(",") if f.strip()}
+    return {f.strip().lower() for line in out.splitlines() for field in line.split("\t")
+            for f in field.split(",") if f.strip()}
+
+
+def fc_escape(name):
+    """A font name as an fc-match pattern: "-" would start the size ("Sans-Bold" is "Sans" at
+    size "Bold"), ":" the properties and "," the next family."""
+    return re.sub(r"([\\:,-])", r"\\\1", name)
 
 
 def missing_fonts(fonts):
@@ -137,7 +148,8 @@ def missing_fonts(fonts):
         if f.lower() in fams:
             continue
         try:
-            got = subprocess.run(["fc-match", "-f", "%{family}", f], capture_output=True, text=True, timeout=10).stdout
+            got = subprocess.run(["fc-match", "-f", "%{family},%{postscriptname}", fc_escape(f)],
+                                 capture_output=True, text=True, timeout=10).stdout
         except Exception:
             got = ""
         if not any(g.strip().lower().startswith(f.lower()) for g in got.split(",")):

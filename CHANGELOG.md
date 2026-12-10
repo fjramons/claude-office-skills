@@ -2,6 +2,69 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.2] - 2026-12-10
+
+`md2docx` with corporate templates as companies ship them, and GitHub-style Markdown.
+
+- TOC typed as a bare field in the body (no "Table of Contents" content control) is wrapped and
+  rebuilt (`toc_field_wrapped`); before, md2docx reported `toc: none` and left the template's
+  sample entries. Heading levels come from `\o` and from the `Heading N` styles listed in `\t`
+  (a template with `\o "2-3" \t "Heading 1,1"` lost every Heading 1). A TOC field closed in an
+  empty paragraph of its own keeps its closing mark (before, it was dropped with the old entries).
+  The field code is left as the template had it.
+- Pictures in paragraphs that inherit an exact line height (a template's Normal) were cropped to
+  one line: they get automatic line spacing (`pictures_unclipped`); Figure and Captioned Figure
+  keep "keep with next" so a picture stays with its caption.
+- Bullets go to the template's "List Bullet", "List Bullet 2", "List Bullet 3" styles when they
+  carry a numbering (`bullets_to_template_style`); bullets nested under numbered items keep
+  pandoc's list. `--keep-pandoc-lists` turns it off.
+- docxcompose's duplicated `lvlOverride` for level 0 (a schema error Word may refuse) is removed
+  (`duplicate_list_overrides_removed`).
+- TIME fields are refreshed like DATE fields.
+- `--author` sets Author and Last modified by (written in the saved file: after docxcompose,
+  python-docx no longer saved Last modified by). Without an author both are blank, never the
+  template's (`template_author_cleared`); created/modified are the conversion time, revision 1,
+  last printed removed.
+- GitHub-style Markdown: GitHub heading ids (`gfm_auto_identifiers`, so `#3-scope` links work);
+  a "Contents" list of internal links is dropped when the template has a TOC
+  (`manual_toc_dropped`, `--keep-manual-toc`); SVG figures use the PNG beside them
+  (`svg_as_png`); `--h1-title` moves the first H1 to the title (`{title}` in `--set` values)
+  and promotes the sections.
+- `--drop-paragraph TEXT` removes template guidance for authors outside the body;
+  `template_text_before_body` and a warning list what stays between the TOC and the body.
+- `office-convert` SKILL.md documents all of it.
+- Tests: `make_template.py --field-toc` builds a synthetic template with those traits;
+  `selftest md2docx` checks `field-toc-rebuilt`, `toc-lists-heading-1`, `toc-field-code-kept`,
+  `field-toc-fields-closed`, `author-guidance-dropped`, `cover-title-from-h1`,
+  `github-anchors-resolve`, `svg-as-png`, `picture-not-cropped`, `template-bullets`,
+  `bullets-under-numbers-nest`, `no-duplicate-level-overrides`, `time-field-refreshed`,
+  `author-set` and `template-author-cleared-and-guidance-warned`.
+
+## [0.1.1] - 2026-12-10
+
+Fonts installed outside `/usr/share/fonts`.
+
+- `env_detect` gives x2t OnlyOffice's own font index folder (its `fonts` folder, with
+  `font_selection.bin`) as `font_dir` instead of `/run/host/fonts`. Before, x2t saw only
+  `/usr/share/fonts` and drew fonts in `/usr/local/share/fonts` or `~/.local/share/fonts` with a
+  substitute (text glued, e.g. "Aptoscanción"): this, not the Aptos font itself, was the "x2t
+  garbles Aptos" issue. A newly installed font reaches x2t once OnlyOffice has been opened (it
+  rebuilds the index on start); `office-convert` says so.
+- `fidelity_check` (`missing_fonts`) no longer reports an installed font as missing when the
+  document names it by its PostScript name (PowerPoint themes do, e.g. "BrandSans-Regular"), and
+  escapes `-`, `:` and `,` for `fc-match` (it read "Name-Bold" as the family "Name" at size "Bold").
+- `fidelity_check` refuses a file that is not an office package (e.g. the PDF of an export) with a
+  clear message pointing at `oo_render`'s `text_kept`, instead of a `BadZipFile` traceback;
+  `office-convert` says a PDF export needs no `fidelity_check`. Found in a real-run evaluation.
+- Docs: `compat-matrix.md` and `sandbox.md` updated.
+- Tests: `selftest` checks `fonts.x2t-sees-installed-fonts`, `fonts.postscript-name-installed` and
+  `fidelity.pdf-refused-clearly`. `lang.internal-text-english` skips the gitignored `*-workspace/`
+  folders where skill-creator keeps real-run evaluations.
+- `CONTRIBUTING.md`: how to run the evals (`--scaffold`, tool grants) and why cases that must
+  produce a document cannot pass in the `claude plugin eval` sandbox (no office apps, and on
+  Claude Code 2.1.339 Bash cannot write to the run's workspace); `selftest` is the gate for
+  conversions.
+
 ## [0.1.0] - 2026-12-07
 
 First version.

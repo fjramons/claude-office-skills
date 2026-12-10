@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["python-docx>=1.1,<2", "lxml>=5,<7"]
 # ///
-"""make_template.py OUT.docx [--modern] - build a synthetic "corporate" Word template for tests and evals.
+"""make_template.py OUT.docx [--modern] [--field-toc] - build a synthetic "corporate" Word template for tests and evals.
 
 Structure (what real corporate templates usually have, with no real data):
   cover   : placeholders DOCUMENT TITLE / Document subtitle / Author Name / Version 0.0, a DATE field
@@ -12,13 +12,17 @@ Structure (what real corporate templates usually have, with no real data):
   back    : a back cover after the last page break
 --modern: like a current Microsoft 365 template - Aptos body, Aptos Display headings, numbered
 headings (1, 1.1, 1.1.1), cover title in Cambria, code in Consolas.
+--field-toc: the shape of many corporate templates that trips simple tools - the TOC is a bare
+field in the body (no content control) with \\o "2-3" and Heading 1 listed only through \\t, closed
+in an empty TOC paragraph of its own, followed by guidance for authors; Normal has an exact line
+height (crops inline pictures); the footer has a TIME field; the template has an author.
 """
 import sys
 from copy import deepcopy
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
-from docx.enum.text import WD_BREAK
+from docx.enum.text import WD_BREAK, WD_LINE_SPACING
 from docx.oxml import parse_xml
 from docx.shared import Pt, RGBColor
 
@@ -72,11 +76,14 @@ def modernize(doc):
     font(code, "Consolas")
 
 
-def main(out, modern=False):
+def main(out, modern=False, field_toc=False):
     doc = Document()
     st = doc.styles
     if modern:
         modernize(doc)
+    if field_toc:
+        pf = st["Normal"].paragraph_format
+        pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY; pf.line_spacing = Pt(14)
     for lvl in (1, 2, 3):
         name = f"toc {lvl}"
         s = st[name] if name in [x.name for x in st] else st.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
@@ -92,6 +99,9 @@ def main(out, modern=False):
     add_field(fp, "PAGE", "1")
     fp.add_run(" of ")
     add_field(fp, "NUMPAGES", "1")
+    if field_toc:
+        fp.add_run("    ")
+        add_field(fp, 'TIME \\@ "dd.MM.yyyy"', "01.01.2000")
 
     # cover
     t = doc.add_paragraph()
@@ -122,12 +132,25 @@ def main(out, modern=False):
             f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGEREF {anchor} \\h </w:instrText></w:r>'
             f'<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{page}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
             f'</w:hyperlink>{closer}</w:p>')
-    sdt = parse_xml(
-        f'<w:sdt {W}><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/>'
-        f'</w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Contents</w:t></w:r></w:p>{"".join(paras)}'
-        f'</w:sdtContent></w:sdt>')
     body = doc.element.body
-    body.insert(len(body) - 1, sdt)  # before the final sectPr
+    if field_toc:
+        # bare field: \o "2-3" + Heading 1 through \t; the last entry does not close the field,
+        # an empty TOC 1 paragraph does; then a note for authors
+        paras = [x.replace('TOC \\o "1-3" \\h \\z \\u', 'TOC \\o "2-3" \\h \\z \\t "Heading 1,1"')
+                 .replace('<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>', '</w:p>') if k == len(paras) - 1
+                 else x.replace('TOC \\o "1-3" \\h \\z \\u', 'TOC \\o "2-3" \\h \\z \\t "Heading 1,1"')
+                 for k, x in enumerate(paras)]
+        paras.append(f'<w:p><w:pPr><w:pStyle w:val="{ids[1]}"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+        head = '<w:p><w:r><w:t>Contents</w:t></w:r></w:p>'
+        note = '<w:p><w:r><w:t>Update this table when the document is finished: right-click it, Update field.</w:t></w:r></w:p>'
+        for x in [head] + paras + [note]:
+            body.insert(len(body) - 1, parse_xml(x.replace("<w:p>", f"<w:p {W}>", 1)))
+    else:
+        sdt = parse_xml(
+            f'<w:sdt {W}><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/>'
+            f'</w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Contents</w:t></w:r></w:p>{"".join(paras)}'
+            f'</w:sdtContent></w:sdt>')
+        body.insert(len(body) - 1, sdt)  # before the final sectPr
     doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
     # sample body
@@ -149,15 +172,15 @@ def main(out, modern=False):
     # back cover
     doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
     doc.add_paragraph("Example Corp - www.example.com")
-    doc.core_properties.author = ""
-    doc.core_properties.last_modified_by = ""
+    doc.core_properties.author = "Template Author" if field_toc else ""
+    doc.core_properties.last_modified_by = "Template Author" if field_toc else ""
     doc.core_properties.title = ""
     doc.save(out)
     print(out)
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--modern"]
+    args = [a for a in sys.argv[1:] if a not in ("--modern", "--field-toc")]
     if len(args) != 1:
         sys.exit(__doc__)
-    main(args[0], modern="--modern" in sys.argv)
+    main(args[0], modern="--modern" in sys.argv, field_toc="--field-toc" in sys.argv)

@@ -48,7 +48,8 @@ DATE fields in the document's language.
 
 ```bash
 uv run --script "${CLAUDE_SKILL_DIR}/scripts/md2docx.py" "in.md" "template.dotx" -o "out.docx" \
-  [--set "Placeholder text=Value"] [--lang es-ES] [--resource-path DIR] [--date YYYY-MM-DD] [--update-on-open]
+  [--set "Placeholder text=Value"] [--lang es-ES] [--author NAME] [--h1-title] [--drop-paragraph TEXT] \
+  [--resource-path DIR] [--date YYYY-MM-DD] [--update-on-open]
 ```
 
 - Template: the one the user gives; else `office-config get OFFICE_TEMPLATE_DOCX`; else ask (and
@@ -73,6 +74,17 @@ uv run --script "${CLAUDE_SKILL_DIR}/scripts/md2docx.py" "in.md" "template.dotx"
   Ask the user for values you cannot infer; do not invent a client or a version number.
   Changing the user's Markdown to add front matter is an edit: prefer `--set` and `--lang`.
   A cover placeholder with no value (a subtitle nobody gave) can be blanked with `--set "Document subtitle="`.
+- **Author**: `--author` (or front matter `author`) fills Author and Last modified by. Without
+  one both are left blank: the template's author never travels into the new document
+  (`template_author_cleared`). Ask who the author is, or take it from the user's work identity
+  for that folder (e.g. `git config user.name` in the repository); do not put the author's name
+  in the visible text unless the user wants it there.
+- **GitHub-style Markdown** (a README): headings get GitHub's ids, so `[see](#3-scope)` links
+  keep working; a "Contents" section that only lists internal links is dropped when the template
+  has a TOC (`manual_toc_dropped`; `--keep-manual-toc` keeps it); an SVG figure with a PNG of the
+  same name beside it uses the PNG (`svg_as_png`). When the first `#` heading is the document's
+  title, pass `--h1-title`: it leaves the body, becomes the title property and `{title}` in
+  `--set` values (`--set "DOCUMENT TITLE={title}"`), and `##` sections become Heading 1.
 - **Language**: pass `--lang` with the document's language (the language the Markdown is written
   in, e.g. `es-ES`) when it differs from the template's. It sets the proofing language and the
   language of DATE fields (Spanish month names instead of English). The date's layout is the
@@ -84,6 +96,17 @@ uv run --script "${CLAUDE_SKILL_DIR}/scripts/md2docx.py" "in.md" "template.dotx"
 - md2docx also adds to its copy of the template the styles pandoc needs and the template lacks
   (`styles_added`, without formatting, so they look like the template's Normal) and repairs a
   `w:zoom` that fails schema validation (`fixed_zoom`). The template file itself is never changed.
+- Templates as they come from companies, handled on the way: a TOC typed as a bare field
+  instead of a TOC block (`toc_field_wrapped`), Heading 1 listed only through the TOC's `\t`
+  switch, a TOC field closed in an empty paragraph of its own; a Normal style with an exact line
+  height, which would crop pictures to a thin strip (`pictures_unclipped`); bullets moved to the
+  template's own "List Bullet" styles (`bullets_to_template_style`; bullets nested under numbered
+  items keep pandoc's list, `--keep-pandoc-lists` keeps all of them); duplicated list overrides
+  that break the schema (`duplicate_list_overrides_removed`); TIME fields refreshed with DATE ones.
+- **Guidance for authors** in the template ("Update this table…", "Use style X for…") stays
+  unless you drop it: `template_text_before_body` (and a WARNING) lists what remains between the
+  TOC and the body. If it is guidance, run again with `--drop-paragraph "<start of each text>"`;
+  if it is real content (a history table, a disclaimer), keep it.
 - Read the `RESULT_OK` JSON: `toc` (`rebuilt` or `update-on-open`), `toc_pages_found` (n/n means
   every TOC page number was located; md2docx renders again until the numbers stop moving, `toc_passes`), `placeholders` (how many times each was replaced) and any
   `[md2docx] WARNING` (placeholders not found…). `toc: update-on-open` means the template's TOC
@@ -100,8 +123,10 @@ Microsoft Office layout) > LibreOffice > the matching ArtCraft CLI. It never ove
 
 - The output folder must be one the sandboxed apps can see (the project folder or
   `OFFICE_WORK_DIR`), never `/tmp`.
-- **Garbled text.** x2t draws some fonts with the wrong glyphs (seen with the Aptos family, the
-  Microsoft 365 default, even when it is installed). For .docx/.pptx → PDF, `oo_render` compares
+- **Garbled text.** x2t sees only the fonts in OnlyOffice's font index, which the editors rebuild
+  when they start: a font installed since OnlyOffice last opened is drawn with a substitute (text
+  glued or garbled). If `fidelity_check` or the warning points at a font that is installed, open
+  and close OnlyOffice once and render again. For .docx/.pptx → PDF, `oo_render` compares
   the PDF text with the document text; when it is garbled it tries the next engine and says so
   in `warning`. Mention it if the user wanted OnlyOffice's layout specifically. With `--engine`
   there is no fallback; check `text_kept` yourself.
@@ -127,6 +152,9 @@ a template), run:
 ```bash
 "${CLAUDE_PLUGIN_ROOT}/scripts/fidelity_check" "original.docx" "result.docx"
 ```
+
+Both files must be office documents (.docx/.xlsx/.pptx). For a PDF export there is nothing to
+run here: `oo_render` already compared the PDF text with the document (`text_kept`, `warning`).
 
 `RESULT_OK` → nothing structural lost and the document's text kept. `RESULT_LOSS` lists
 `lost` / `gained` features as `[before, after]` (fields, comments, tracked changes, charts,

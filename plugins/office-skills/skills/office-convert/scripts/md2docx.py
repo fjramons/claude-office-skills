@@ -6,9 +6,15 @@
 
 Keeps the template's cover, table of contents, headers/footers, page numbering and back cover;
 pandoc writes the body with the template's styles; cover placeholders are filled from the
-front matter; the TOC and DATE fields are refreshed with page numbers taken from a render.
+front matter; the TOC and DATE/TIME fields are refreshed with page numbers taken from a render.
 
-Usage: md2docx.py IN.md TEMPLATE.(docx|dotx) -o OUT.docx [--set 'placeholder=value'] [--render-cmd CMD]
+GitHub-style Markdown works as on GitHub: heading ids follow GitHub's rule (so "#3-scope" links
+keep working), a manual "Contents" list of internal links is dropped when the template has its
+own TOC, an SVG figure with a PNG of the same name beside it uses the PNG, and --h1-title moves
+the first H1 to the cover ("{title}" in --set values) and promotes the sections to Heading 1.
+
+Usage: md2docx.py IN.md TEMPLATE.(docx|dotx) -o OUT.docx [--set 'placeholder=value'] [--author NAME]
+       [--h1-title] [--drop-paragraph TEXT] [--render-cmd CMD]
 Last line: RESULT_OK {json} or exit 1 with [md2docx] ERROR: ...
 """
 import argparse, copy, datetime, json, os, re, shutil, subprocess, sys, tempfile, zipfile
@@ -54,6 +60,7 @@ def norm_template(tpl: Path, tmp: Path) -> Path:
 
 
 KEEP_FORMAT = {"VerbatimChar": ("rFonts",), "SourceCode": ("rFonts",), "Hyperlink": ("color", "u")}
+KEEP_PPR = {"CaptionedFigure": ("keepNext",), "Figure": ("keepNext",)}   # a picture stays with its caption
 
 
 def bare_style(st, have):
@@ -66,6 +73,10 @@ def bare_style(st, have):
             if tag == "rPr" and sid in KEEP_FORMAT:
                 for c in list(el):
                     if c.tag.split("}")[1] not in KEEP_FORMAT[sid]:
+                        el.remove(c)
+            elif tag == "pPr" and sid in KEEP_PPR:
+                for c in list(el):
+                    if c.tag.split("}")[1] not in KEEP_PPR[sid]:
                         el.remove(c)
             elif tag == "pPr" and el.find(q("outlineLvl")) is not None:
                 for c in list(el):
@@ -109,6 +120,70 @@ def add_pandoc_styles(tpl: Path, tmp: Path):
                 if it.filename == "word/styles.xml" else zi.read(it.filename)
             zo.writestr(it, data)
     return out, added
+
+
+# ---------------------------------------------------------------- Markdown (GitHub style)
+FENCE = re.compile(r"^\s*(```|~~~)")
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+# "Contents" in a few languages (accented letters escaped: scripts are ASCII/English text)
+TOC_TITLES = {"contents", "table of contents", "toc", "\u00edndice", "indice", "contenido", "contenidos",
+              "tabla de contenidos", "tabla de contenido", "sommaire", "table des mati\u00e8res", "inhalt",
+              "inhaltsverzeichnis", "indice dei contenuti", "sum\u00e1rio"}
+
+
+def headings_outside_fences(lines):
+    fence = False
+    for i, ln in enumerate(lines):
+        if FENCE.match(ln):
+            fence = not fence
+        elif not fence:
+            m = HEADING.match(ln)
+            if m:
+                yield i, len(m.group(1)), m.group(2)
+
+
+def prepare_markdown(text, base_dir: Path, drop_manual_toc: bool, h1_title: bool):
+    """GitHub-style Markdown -> what the template needs. Returns (text, title, info, shift)."""
+    lines, info, title = text.splitlines(), {}, None
+    if drop_manual_toc:
+        # a "Contents" section that only lists internal links duplicates the template's TOC
+        for i, lvl, t in list(headings_outside_fences(lines)):
+            if t.strip().lower() not in TOC_TITLES:
+                continue
+            j = i + 1
+            while j < len(lines) and not (HEADING.match(lines[j]) and len(HEADING.match(lines[j]).group(1)) <= lvl):
+                j += 1
+            sect = [l for l in lines[i + 1:j] if l.strip()]
+            if sect and all(re.match(r"^\s*([-*+]|\d+[.)])\s+\[[^\]]*\]\(#", l) for l in sect):
+                del lines[i:j]; info["manual_toc_dropped"] = True
+            break
+    shift = 0
+    if h1_title:
+        hs = list(headings_outside_fences(lines))
+        if hs and hs[0][1] == 1:
+            i = hs[0][0]
+            title = re.sub(r"\s*\{#[^}]*\}\s*$", "", hs[0][2])
+            title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title).replace("`", "").replace("**", "")
+            del lines[i]
+            if not any(l == 1 for _, l, _ in headings_outside_fences(lines)):
+                shift = -1   # the sections become Heading 1
+            info["h1_title"] = title
+    n = 0
+    def png(m):
+        nonlocal n
+        cand = m.group(2)[:-4] + ".png"
+        if not re.match(r"^[a-z]+://", cand) and (base_dir / cand).is_file():
+            n += 1; return f"{m.group(1)}({cand}"
+        return m.group(0)
+    fence = False
+    for k, ln in enumerate(lines):
+        if FENCE.match(ln):
+            fence = not fence
+        elif not fence and ".svg" in ln:
+            lines[k] = re.sub(r"(!\[[^\]]*\])\(([^)\s]+\.svg)", png, ln)
+    if n:
+        info["svg_as_png"] = n   # LibreOffice, ONLYOFFICE and older Word draw the PNG the same everywhere
+    return "\n".join(lines) + "\n", title, info, shift
 
 
 def text_of(el):
@@ -319,9 +394,63 @@ def find_toc(doc, names):
     return None
 
 
+def toc_instr(el):
+    return next((it.text for it in el.iter(q("instrText")) if re.match(r"\s*TOC\b", it.text or "")), "")
+
+
 def toc_levels(content):
-    m = re.search(r'TOC[^<]*\\o\s*"(\d)-(\d)"', X(content))
-    return (int(m.group(1)), int(m.group(2))) if m else (1, 3)
+    """Heading levels the TOC lists: \\o "a-b" plus every "Heading N" named in \\t "style,level,...".
+    A template may list Heading 1 through \\t only (\\o "2-3" \\t "Heading 1,1,...")."""
+    instr = toc_instr(content)
+    levels = set()
+    m = re.search(r'\\o\s*"(\d)-(\d)"', instr)
+    if m:
+        levels |= set(range(int(m.group(1)), int(m.group(2)) + 1))
+    t = re.search(r'\\t\s*"([^"]*)"', instr)
+    if t:
+        parts = [x.strip() for x in re.split(r"[,;]", t.group(1))]
+        for name, lvl in zip(parts[::2], parts[1::2]):
+            h = re.match(r"(?i)heading\s*(\d)$", name)
+            if h and lvl.isdigit():
+                levels.add(int(h.group(1)))
+    return levels or {1, 2, 3}
+
+
+def wrap_bare_toc(doc, names):
+    """A TOC typed as a bare field in the body (no "Table of Contents" content control, as many
+    corporate templates have it) is wrapped in one, so the rest of md2docx can rebuild it."""
+    if find_toc(doc, names) is not None:
+        return False
+    body = doc.element.body
+    kids = list(body)
+    i0 = next((i for i, e in enumerate(kids) if e.tag == q("p") and toc_instr(e)), None)
+    if i0 is None:
+        return False
+    depth, iend = 0, None
+    for j in range(i0, len(kids)):
+        for fc in kids[j].iter(q("fldChar")):
+            t = fc.get(q("fldCharType"))
+            depth += (t == "begin") - (t == "end")
+        if depth <= 0:
+            iend = j; break
+    if iend is None:
+        return False
+    start = i0
+    prev = kids[i0 - 1] if i0 > 0 else None
+    if prev is not None and prev.tag == q("p"):
+        ps = prev.find(f"{q('pPr')}/{q('pStyle')}")
+        if ps is not None and re.match(r"(?i)toc\s*heading$", names.get(ps.get(q("val")), "") or ""):
+            start = i0 - 1
+    from lxml import etree
+    sdt = etree.Element(q("sdt")); pr = etree.SubElement(sdt, q("sdtPr"))
+    dp = etree.SubElement(pr, q("docPartObj"))
+    etree.SubElement(dp, q("docPartGallery")).set(q("val"), "Table of Contents")
+    etree.SubElement(dp, q("docPartUnique"))
+    content = etree.SubElement(sdt, q("sdtContent"))
+    kids[start].addprevious(sdt)
+    for e in kids[start:iend + 1]:
+        content.append(e)
+    return True
 
 
 def build_toc(doc, names, headings, pages):
@@ -336,7 +465,9 @@ def build_toc(doc, names, headings, pages):
         ps = p.find(f"{q('pPr')}/{q('pStyle')}")
         m = re.match(r"(?i)toc\s*(\d)$", names.get(ps.get(q("val")), "") if ps is not None else "")
         if m:
-            entries.append(p); protos.setdefault(int(m.group(1)), p)
+            entries.append(p)
+            if p.find(q("hyperlink")) is not None:
+                protos.setdefault(int(m.group(1)), p)
     if not entries or 1 not in protos:
         return False
     first = entries[0]
@@ -350,17 +481,19 @@ def build_toc(doc, names, headings, pages):
         opener.append(child)
     if not any('TOC' in X(c) for c in opener):
         return False
-    # runs that close the TOC field when Word put them in the last entry, after its hyperlink
+    # runs that close the TOC field: in the last entry after its hyperlink, or alone in a last
+    # TOC-styled paragraph with no link and no text (some templates close the field there)
     last, closer, seen = entries[-1], [], False
+    alone = last.find(q("hyperlink")) is None and not text_of(last).strip() and last is not first
     for child in list(last):
         if child.tag == q("hyperlink"):
             seen = True
-        elif seen and child.tag != q("pPr"):
+        elif (seen or alone) and child.tag != q("pPr"):
             closer.append(child)
-    lo, hi = toc_levels(first)
+    levels = toc_levels(first)
     new = []
     for (lvl, label, text, anchor) in headings:
-        if not (lo <= lvl <= hi):
+        if lvl not in levels:
             continue
         proto = protos.get(lvl)
         if proto is None:
@@ -442,6 +575,168 @@ def add_bookmarks(doc, names, numbers, lo=1, hi=9):
     return out
 
 
+# ---------------------------------------------------------------- pictures, lists, numbering
+def style_map(doc):
+    out = {}
+    for s in doc.styles.element.iter(q("style")):
+        b = s.find(q("basedOn"))
+        out[s.get(q("styleId"))] = (b.get(q("val")) if b is not None else None, s)
+    return out
+
+
+def effective_line_rule(p, smap, default_ppr):
+    sp = p.find(f"{q('pPr')}/{q('spacing')}")
+    if sp is not None and sp.get(q("lineRule")):
+        return sp.get(q("lineRule"))
+    ps = p.find(f"{q('pPr')}/{q('pStyle')}")
+    sid, seen = (ps.get(q("val")) if ps is not None else None), set()
+    if sid is None:
+        sid = next((k for k, (_, s) in smap.items() if s.get(q("default")) in ("1", "true")
+                    and s.get(q("type")) == "paragraph"), None)
+    while sid and sid in smap and sid not in seen:
+        seen.add(sid)
+        base, st = smap[sid]
+        sp = st.find(f"{q('pPr')}/{q('spacing')}")
+        if sp is not None and sp.get(q("lineRule")):
+            return sp.get(q("lineRule"))
+        sid = base
+    sp = default_ppr.find(q("spacing")) if default_ppr is not None else None
+    return sp.get(q("lineRule")) if sp is not None and sp.get(q("lineRule")) else "auto"
+
+
+def unclip_pictures(doc):
+    """A picture in a paragraph with an exact line height (inherited from a template's Normal, for
+    instance) is cropped to one line. Give those paragraphs single automatic spacing."""
+    smap = style_map(doc)
+    dppr = doc.styles.element.find(f"{q('docDefaults')}/{q('pPrDefault')}/{q('pPr')}")
+    n = 0
+    for p in doc.element.body.iter(q("p")):
+        if not any(True for _ in p.iter(q("drawing"))) and not any(True for _ in p.iter(q("pict"))):
+            continue
+        if effective_line_rule(p, smap, dppr) != "exact":
+            continue
+        ppr = p.find(q("pPr"))
+        if ppr is None:
+            ppr = p.makeelement(q("pPr"), {}); p.insert(0, ppr)
+        sp = ppr.find(q("spacing"))
+        if sp is None:
+            sp = ppr.makeelement(q("spacing"), {})
+            # schema order: spacing goes before ind, jc and the run/section properties
+            after = next((c for c in ppr if c.tag in (q("ind"), q("contextualSpacing"), q("mirrorIndents"),
+                          q("suppressOverlap"), q("jc"), q("textDirection"), q("textAlignment"),
+                          q("textboxTightWrap"), q("outlineLvl"), q("divId"), q("cnfStyle"), q("rPr"),
+                          q("sectPr"), q("pPrChange"))), None)
+            if after is not None:
+                after.addprevious(sp)
+            else:
+                ppr.append(sp)
+        sp.set(q("line"), "240"); sp.set(q("lineRule"), "auto"); n += 1
+    return n
+
+
+def template_bullets(doc, names):
+    """pandoc's bullet lists -> the template's "List Bullet", "List Bullet 2", "List Bullet 3" styles
+    (their bullets, indents and spacing), when those styles carry a numbering. Bullets nested under
+    a numbered item keep pandoc's list: the template's indents would not nest under the number."""
+    smap = style_map(doc)
+    by_name = {(nm or "").lower(): sid for sid, nm in names.items()}
+    def numbered(sid, seen=()):
+        while sid and sid in smap and sid not in seen:
+            seen = seen + (sid,)
+            if smap[sid][1].find(f"{q('pPr')}/{q('numPr')}") is not None:
+                return True
+            sid = smap[sid][0]
+        return False
+    target = {}
+    for k, nm in enumerate(("list bullet", "list bullet 2", "list bullet 3")):
+        sid = by_name.get(nm)
+        if sid and numbered(sid):
+            target[k] = sid
+    if 0 not in target:
+        return 0
+    try:
+        num = doc.part.numbering_part.element
+    except Exception:
+        return 0
+    absfmt = {}
+    for an in num.iter(q("abstractNum")):
+        absfmt[an.get(q("abstractNumId"))] = {int(lv.get(q("ilvl"))): lv.find(q("numFmt")).get(q("val"))
+                                              for lv in an.iter(q("lvl")) if lv.find(q("numFmt")) is not None}
+    num2abs = {n_.get(q("numId")): n_.find(q("abstractNumId")).get(q("val")) for n_ in num.iter(q("num"))
+               if n_.find(q("abstractNumId")) is not None}
+    n, outer = 0, {}
+    for p in doc.element.body.iter(q("p")):
+        ppr = p.find(q("pPr")); npr = ppr.find(q("numPr")) if ppr is not None else None
+        if npr is None or npr.find(q("numId")) is None:
+            continue
+        ps = ppr.find(q("pStyle"))
+        if ps is not None and heading_level(p, names):
+            continue   # numbered headings are not lists
+        il = npr.find(q("ilvl")); k = int(il.get(q("val"))) if il is not None else 0
+        fmt = absfmt.get(num2abs.get(npr.find(q("numId")).get(q("val"))), {}).get(k)
+        outer = {lv: f for lv, f in outer.items() if lv < k}; outer[k] = fmt
+        if fmt != "bullet" or k not in target or any(f != "bullet" for lv, f in outer.items() if lv < k):
+            continue
+        if ps is None:
+            ps = ppr.makeelement(q("pStyle"), {}); ppr.insert(0, ps)
+        ps.set(q("val"), target[k]); ppr.remove(npr); n += 1
+    return n
+
+
+def dedupe_level_overrides(doc):
+    """docxcompose restarts a numbered list by adding <w:lvlOverride w:ilvl="0"> even when pandoc
+    already wrote one: two overrides of one level break the schema (Word may refuse the file)."""
+    try:
+        num = doc.part.numbering_part.element
+    except Exception:
+        return 0
+    n = 0
+    for nm in num.iter(q("num")):
+        seen = set()
+        for lo in nm.findall(q("lvlOverride")):
+            if lo.get(q("ilvl")) in seen:
+                nm.remove(lo); n += 1
+            seen.add(lo.get(q("ilvl")))
+    return n
+
+
+def set_people(docx: Path, author, title):
+    """Author / Last modified by = the author given, or blank: the template's author is not the
+    author of the new document (and should not travel with it); new dates and revision. Written in
+    the saved file: after docxcompose, python-docx no longer saves lastModifiedBy."""
+    from lxml import etree
+    ns = {"cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+          "dc": "http://purl.org/dc/elements/1.1/", "dcterms": "http://purl.org/dc/terms/",
+          "xsi": "http://www.w3.org/2001/XMLSchema-instance"}
+    tmp = docx.with_name(docx.name + ".props")
+    with zipfile.ZipFile(docx) as zi:
+        if "docProps/core.xml" not in zi.namelist():
+            return False
+        root = etree.fromstring(zi.read("docProps/core.xml"))
+        def el(pfx, tag):
+            e = root.find(f"{pfx}:{tag}", ns)
+            if e is None:
+                e = etree.SubElement(root, f"{{{ns[pfx]}}}{tag}")
+            return e
+        before = [(root.findtext(f"{p_}:{t}", namespaces=ns) or "").strip() for p_, t in (("dc", "creator"), ("cp", "lastModifiedBy"))]
+        el("dc", "creator").text = author or ""; el("cp", "lastModifiedBy").text = author or ""
+        if title:
+            el("dc", "title").text = title
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for t in ("created", "modified"):
+            e = el("dcterms", t); e.text = stamp; e.set(f"{{{ns['xsi']}}}type", "dcterms:W3CDTF")
+        el("cp", "revision").text = "1"
+        lp = root.find("cp:lastPrinted", ns)
+        if lp is not None:
+            root.remove(lp)
+        data = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+            for it in zi.infolist():
+                zo.writestr(it, data if it.filename == "docProps/core.xml" else zi.read(it.filename))
+    os.replace(tmp, docx)
+    return any(before) and not author
+
+
 # ---------------------------------------------------------------- DATE fields
 def word_picture_to_ldml(pic):
     pic = pic.replace("dddd", "EEEE").replace("ddd", "EEE")
@@ -450,7 +745,7 @@ def word_picture_to_ldml(pic):
 
 
 def refresh_dates(doc, when, default_lang):
-    """Write the cached result of DATE/CREATEDATE fields, formatted in the run's language."""
+    """Write the cached result of DATE/CREATEDATE/SAVEDATE/TIME fields, formatted in the run's language."""
     try:
         from babel.dates import format_date, format_datetime
     except Exception:
@@ -462,7 +757,7 @@ def refresh_dates(doc, when, default_lang):
             i = 0
             while i < len(runs):
                 it = runs[i].find(q("instrText"))
-                if it is not None and re.match(r"\s*(DATE|CREATEDATE|SAVEDATE)\b", it.text or ""):
+                if it is not None and re.match(r"\s*(DATE|CREATEDATE|SAVEDATE|TIME)\b", it.text or ""):
                     m = re.search(r'\\@\s*"([^"]+)"', it.text)
                     pic = m.group(1) if m else "d/M/yyyy"
                     lang = default_lang
@@ -553,6 +848,16 @@ def main():
     ap.add_argument("--lang", help="document language, e.g. es-ES (default: front matter 'lang', else the template's): "
                     "body proofing language, default language of the document and of DATE fields")
     ap.add_argument("--update-on-open", action="store_true", help="also ask Word to refresh all fields when the file opens")
+    ap.add_argument("--author", help="Author and Last modified by (default: front matter 'author'; else blank, never the "
+                                     "template's author)")
+    ap.add_argument("--h1-title", action="store_true", help="the first H1 is the document title: it leaves the body, "
+                    "becomes the title property and '{title}' in --set values; sections are promoted to Heading 1")
+    ap.add_argument("--drop-paragraph", action="append", default=[], metavar="TEXT",
+                    help="remove template paragraphs outside the body that contain TEXT (e.g. guidance for authors)")
+    ap.add_argument("--keep-pandoc-lists", action="store_true",
+                    help="do not move bullets to the template's List Bullet styles")
+    ap.add_argument("--keep-manual-toc", action="store_true",
+                    help="keep a Markdown 'Contents' list of internal links even when the template has a TOC")
     a = ap.parse_args()
     if not a.render_cmd:
         oo = Path(__file__).resolve().parents[3] / "scripts" / "oo_render"
@@ -572,21 +877,52 @@ def main():
         txt = md.read_text(encoding="utf-8")
         m = re.match(r"^---\s*\n(.*?)\n(---|\.\.\.)\s*\n", txt, re.S)
         fm = (yaml.safe_load(m.group(1)) or {}) if m else {}
+        with zipfile.ZipFile(tpl) as z:
+            tpl_xml = z.read("word/document.xml").decode("utf-8", "ignore")
+        tpl_has_toc = re.search(r"instrText[^>]*>\s*TOC\b", tpl_xml) is not None or "Table of Contents" in tpl_xml
+        res_dir = Path(a.resource_path).resolve() if a.resource_path else md.parent
+        body_txt, h1, md_info, shift = prepare_markdown(txt[m.end():] if m else txt, res_dir,
+                                                        tpl_has_toc and not a.keep_manual_toc, a.h1_title)
+        report.update(md_info)
+        title = str(fm["title"]) if fm.get("title") else h1
         mapping = {str(k): ("" if v is None else str(v)) for k, v in (fm.get("template-fields") or {}).items()}
         for s in a.set:
             k, _, v = s.partition("="); mapping[k] = v
+        mapping = {k: v.replace("{title}", title or "") for k, v in mapping.items()}
 
-        body_md = tmp / "body.md"; body_md.write_text(txt[m.end():] if m else txt, encoding="utf-8")
+        body_md = tmp / "body.md"; body_md.write_text(body_txt, encoding="utf-8")
         body_docx = tmp / "body.docx"
-        cmd = ["pandoc", str(body_md), "-f", "markdown+table_captions+simple_tables", f"--reference-doc={tpl}",
-               f"--resource-path={a.resource_path or md.parent}", "-o", str(body_docx)]
+        cmd = ["pandoc", str(body_md), "-f", "markdown+table_captions+simple_tables+gfm_auto_identifiers",
+               f"--reference-doc={tpl}", f"--resource-path={res_dir}", "-o", str(body_docx)]
+        if shift: cmd.insert(2, f"--shift-heading-level-by={shift}")
         lang = a.lang or (str(fm["lang"]) if fm.get("lang") else None)
         if lang: cmd.insert(2, f"--metadata=lang:{lang}")
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0: die("pandoc failed: " + r.stderr.strip()[:500])
 
         master = Document(str(tpl)); names = style_names(master)
+        if wrap_bare_toc(master, names): report["toc_field_wrapped"] = True
         elems, bstart, bend, body_sect = plan_regions(master, names)
+        # template text outside the body: guidance for authors the user asked to drop, and a
+        # warning for what stays between the TOC and the body
+        dropped = []
+        for e in elems[:bstart] + elems[bend:]:
+            t = text_of(e)
+            if e.tag == q("p") and t.strip() and any(d in t for d in a.drop_paragraph):
+                e.getparent().remove(e); dropped.append(t[:60])
+        if dropped:
+            report["paragraphs_dropped"] = dropped
+            elems = [e for e in elems if e.getparent() is not None]
+            elems, bstart, bend, body_sect = plan_regions(master, names)
+        missing_drop = [d for d in a.drop_paragraph if not any(d in x for x in dropped)]
+        if missing_drop: warn("--drop-paragraph text not found outside the body: " + ", ".join(missing_drop))
+        toc_i = next((i for i, e in enumerate(elems) if is_toc(e)), None)
+        if toc_i is not None:
+            between = [text_of(e)[:60] for e in elems[toc_i + 1:bstart] if text_of(e).strip()]
+            if between:
+                report["template_text_before_body"] = between
+                warn("template text kept between the TOC and the body (drop it with --drop-paragraph if it is "
+                     "guidance for authors): " + " | ".join(between))
         report.update(body_start=bstart, back_start=bend, kept_body_section=body_sect is not None)
         tstyle = a.table_style or template_table_style(elems, bstart, bend, names)
         body = master.element.body
@@ -609,14 +945,21 @@ def main():
         if tstyle: report["tables_styled"] = apply_table_style(sub, tstyle); report["table_style"] = tstyle
         comp = Composer(master)
         comp.insert(anchor_idx, sub)
+        n = dedupe_level_overrides(master)
+        if n: report["duplicate_list_overrides_removed"] = n
+        if not a.keep_pandoc_lists:
+            n = template_bullets(master, names)
+            if n: report["bullets_to_template_style"] = n
+        n = unclip_pictures(master)
+        if n: report["pictures_unclipped"] = n
 
         report["placeholders"] = replace_text(master, mapping)
         missing = [k for k in mapping if k not in report["placeholders"]]
         if missing: warn("placeholders not found in the template: " + ", ".join(missing))
-        cp = master.core_properties
-        if fm.get("title"): cp.title = str(fm["title"])
-        if fm.get("author"):
-            cp.author = ", ".join(map(str, fm["author"])) if isinstance(fm["author"], list) else str(fm["author"])
+        author = a.author
+        if not author and fm.get("author"):
+            author = ", ".join(map(str, fm["author"])) if isinstance(fm["author"], list) else str(fm["author"])
+        if author: report["author"] = author
 
         # DATE fields
         when = None
@@ -694,6 +1037,7 @@ def main():
             zoom.set(q("percent"), "100"); report["fixed_zoom"] = True
         report["orphan_media_dropped"] = drop_orphan_media(master)
         comp.save(str(out))
+        if set_people(out, author, title): report["template_author_cleared"] = True
         print("RESULT_OK " + json.dumps(report, ensure_ascii=False))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -71,6 +71,16 @@ def craft(app):
     return {"found": False}
 
 
+def x2t_font_dir(data, fallback):
+    """The font folder x2t loads its fonts from. OnlyOffice's own font index folder (AllFonts.js +
+    font_selection.bin, rebuilt each time the editors start) covers every installed font: system,
+    /usr/local and the user's own. A plain system folder (/run/host/fonts in the Flatpak) leaves the
+    others out, and x2t then draws them with a substitute (text glued or garbled, e.g. Aptos in
+    /usr/local, or a corporate font in ~/.local/share/fonts). Without that index, use fallback:
+    without any font folder x2t picks sandbox fonts with a wrong glyph mapping (broken accents)."""
+    return str(data / "fonts") if (data / "fonts/font_selection.bin").exists() else fallback
+
+
 def onlyoffice():
     fp = flatpak_info("org.onlyoffice.desktopeditors")
     if fp:
@@ -80,9 +90,8 @@ def onlyoffice():
                 "gui": ["flatpak", "run", "org.onlyoffice.desktopeditors"],
                 "x2t": ["flatpak", "run", "--command=/app/bin/opt/onlyoffice/desktopeditors/converter/x2t",
                         "org.onlyoffice.desktopeditors"],
-                # inside the sandbox the host fonts live in /run/host/fonts; without this x2t picks
-                # sandbox fonts with a wrong glyph mapping (broken accents)
-                "font_dir": "/run/host/fonts", "all_fonts": str(allfonts) if allfonts.exists() else "",
+                "font_dir": x2t_font_dir(data, "/run/host/fonts"),
+                "all_fonts": str(allfonts) if allfonts.exists() else "",
                 "filesystems": fp["filesystems"], "sandboxed": True}
     candidates = [("native", Path("/opt/onlyoffice/desktopeditors"), HOME / ".local/share/onlyoffice/desktopeditors/data"),
                   ("macapp", Path("/Applications/ONLYOFFICE.app/Contents/Resources"),
@@ -94,7 +103,7 @@ def onlyoffice():
             gui = shutil.which("onlyoffice-desktopeditors") or shutil.which("desktopeditors")
             return {"found": True, "kind": kind, "version": "", "x2t": [str(x2t)],
                     "gui": (["open", "-a", "ONLYOFFICE"] if kind == "macapp" else [gui] if gui else None),
-                    "font_dir": "/System/Library/Fonts" if kind == "macapp" else "/usr/share/fonts",
+                    "font_dir": x2t_font_dir(data, "/System/Library/Fonts" if kind == "macapp" else "/usr/share/fonts"),
                     "all_fonts": str(allfonts) if allfonts.exists() else "", "sandboxed": False}
     return {"found": False}
 

@@ -2,6 +2,15 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.4] - 2026-12-11
+
+- `slides`: the Markdown outline kept next to the deck (`<name>.md`) never overwrites a file that
+  is already there, typically the source itself (`notes.md` → `notes.pptx`); it is written as
+  `<name> (outline).md` and the answer says so. Found validating 0.1.3: a first run had to avoid
+  overwriting `update.md` on its own.
+- Tests: eval case `slides-md-source-keeps-its-name` (the source stays byte-for-byte, the outline
+  is kept under another name, the deck covers the notes).
+
 ## [0.1.3] - 2026-12-11
 
 `md2deck` with corporate PowerPoint templates made in-house (custom layout names, no layout types).

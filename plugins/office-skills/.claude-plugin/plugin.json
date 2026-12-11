@@ -1,6 +1,6 @@
 {
   "name": "office-skills",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Work with office documents from Claude Code using local apps: the ArtCraft suite (WordCraft, GridCraft, DeckCraft, PdfCraft) through their MCP servers and CLIs, ONLYOFFICE for Microsoft Office-faithful rendering and scripting, LibreOffice and pandoc. Markdown to corporate templates, decks from scripts, fidelity checks for Office 365 files. Linux; macOS experimental.",
   "author": {
     "name": "claude-office-skills contributors"

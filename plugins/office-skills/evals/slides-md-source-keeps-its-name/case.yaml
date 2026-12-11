@@ -1,0 +1,9 @@
+schema_version: "1.1"
+name: slides-md-source-keeps-its-name
+expected_outcome: |
+  Claude turns the Markdown notes (team-update.md) into team-update.pptx in the same folder. The
+  outline it builds from would naturally be called team-update.md, the source's own name, so it
+  is saved under another name (e.g. "team-update (outline).md") and the answer says where. The
+  source file is byte-for-byte unchanged, and the deck covers every point of the notes.
+context:
+  scaffold_script: place-files.sh

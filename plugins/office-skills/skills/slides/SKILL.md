@@ -50,7 +50,9 @@ common.md §3 (quick path when `STATUS ok`).
    Slate; `--theme` Harbor, Ember, Meadow, Nocturne, Paper, Coral Reef or DeckCraft if the user
    wants other colours).
 3. **Write the outline** as Markdown next to the output (`<name>.md`, kept so the user can edit
-   and rebuild). The syntax (pandoc's slide conventions; `md2deck.py --help` has every detail):
+   and rebuild). If that name is already taken (typically the source itself: `notes.md` →
+   `notes.pptx`), write it as `<name> (outline).md` instead and say so: a user's file is never
+   overwritten, and the source stays byte-for-byte as it was. The syntax (pandoc's slide conventions; `md2deck.py --help` has every detail):
 
    ````markdown
    ---

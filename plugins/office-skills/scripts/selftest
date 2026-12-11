@@ -693,7 +693,7 @@ items: [Plan, Do, Check, Act]
 kind: stats
 items:
   - "99 %": uptime
-  - "18 → 11": servers
+  - "18 → 11": servers: after the merge
 ```
 MD
       out=$(cd "$S" && uv run -q --script "$SK/slides/scripts/md2deck.py" deck.md -o "$S/deck.pptx" --template none 2>&1)
@@ -701,6 +701,10 @@ MD
         ok "slides.md2deck-builds"
         printf '%s' "$out" | jq_ 'd["diagrams"]==4 and d["fixed"].get("chart_number_format")==1 and d["fixed"].get("chart_text_size")==1' \
           && ok "slides.md2deck-every-diagram-kind-and-readable-chart" || ko "slides.md2deck-every-diagram-kind-and-readable-chart" "$(printf '%s' "$out" | tail -c 300)"
+        # a caption with a second colon is quoted, not a dropped diagram
+        printf '%s' "$out" | jq_ 'any("second colon" in w for w in d["warnings"])' \
+          && unzip -p "$S/deck.pptx" 'ppt/slides/*.xml' | grep -q 'servers: after the merge' \
+          && ok "slides.md2deck-diagram-caption-with-colon" || ko "slides.md2deck-diagram-caption-with-colon" "$(printf '%s' "$out" | tail -c 300)"
         out2=$(uv run -q --script "$SK/slides/scripts/pptx_fix.py" "$S/deck.pptx" --check 2>&1)
         printf '%s' "$out2" | jq_ 'not d["would_fix"]' && ok "slides.md2deck-clean-for-powerpoint" || ko "slides.md2deck-clean-for-powerpoint" "$out2"
         python3 - "$S/deck.pptx" <<'PY2' && ok "slides.md2deck-content" || ko "slides.md2deck-content" "missing notes, chart workbook, svg fallback or transition"

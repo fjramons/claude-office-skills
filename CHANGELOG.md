@@ -2,6 +2,17 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.5] - 2026-12-11
+
+- `md2deck`: a diagram item whose caption holds another colon (`- "18 → 11": servers: after the
+  merge`) made the whole block invalid YAML, and the diagram was dropped with only a warning while
+  the build still said `RESULT_OK`. Such items are now quoted (the first `: `, or the quoted key,
+  splits figure and caption; the rest stays in the caption), the diagram is drawn, and a warning
+  asks to quote them in the outline. Found by a first-run test of 0.1.4.
+- `slides` SKILL.md: captions with a colon go in quotes.
+- Tests: `selftest slides` adds `md2deck-diagram-caption-with-colon` (the stats block it builds now
+  has such a caption: the diagram is drawn with the full caption and the warning is given).
+
 ## [0.1.4] - 2026-12-11
 
 - `slides`: the Markdown outline kept next to the deck (`<name>.md`) never overwrites a file that

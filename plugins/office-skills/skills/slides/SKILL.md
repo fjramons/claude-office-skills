@@ -99,6 +99,11 @@ common.md §3 (quick path when `STATUS ok`).
    ```
    ````
 
+   Diagram blocks are YAML: an item `figure: caption` becomes a tile with a caption, so a
+   caption that holds another colon goes in quotes (`- "18 → 11": "servers: after the merge"`).
+   md2deck quotes such items itself and warns, rather than dropping the diagram, but the outline
+   should carry the quotes.
+
    Tables are Markdown tables (first row = header); two columns are `:::: columns` with two
    `::: column` blocks. Leave a blank line before a heading, a picture or a block after a list:
    without it Markdown makes it part of the last item.

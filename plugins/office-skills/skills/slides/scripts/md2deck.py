@@ -193,6 +193,31 @@ def attr_of(a):
     return {"id": ident, "classes": classes, **{k: v for k, v in kv}}
 
 
+def quote_diagram_items(text: str) -> tuple[str, int]:
+    """Quote the list items of a diagram block that YAML rejects because of a second colon
+    (`- 10 %: Cost cut: target`, `- "10 %": Cost cut: target`): the first ': ' (or the quoted key)
+    splits value and caption, the rest stays in the caption. Items whose caption is already quoted
+    or written as a YAML/JSON collection are left alone."""
+    out, fixed = [], 0
+    for line in text.splitlines():
+        m = re.match(r"^(\s*-\s+)(.+?)\s*$", line)
+        if m:
+            body = m.group(2)
+            q = re.match(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*:\s+(.+)$""", body)
+            if q:
+                key, val = q.group(1), q.group(2)
+            elif body[0] not in "[{" and body.count(": ") >= 2:
+                k, _, val = body.partition(": ")
+                key = json.dumps(k.strip(), ensure_ascii=False)
+            else:
+                key = val = None
+            if key and ": " in val and val[0] not in "\"'[{":
+                line = f"{m.group(1)}{key}: {json.dumps(val.strip(), ensure_ascii=False)}"
+                fixed += 1
+        out.append(line)
+    return "\n".join(out), fixed
+
+
 def table_rows(c):
     """pandoc 3 Table -> list of rows of cell text (header first)."""
     _, _, _, head, bodies, foot = c
@@ -273,8 +298,18 @@ def items_of(blocks, warnings, incremental=False):
                 try:
                     spec = yaml.safe_load(c[1]) or {}
                 except yaml.YAMLError as e:
-                    warn(f"{'chart' if 'chart' in cls else 'diagram'} block is not valid YAML/JSON: {e}", warnings)
-                    continue
+                    spec, fixed = None, 0
+                    if "diagram" in cls:
+                        text, fixed = quote_diagram_items(c[1])
+                        try:
+                            spec = (yaml.safe_load(text) or {}) if fixed else None
+                        except yaml.YAMLError:
+                            spec = None
+                    if spec is None:
+                        warn(f"{'chart' if 'chart' in cls else 'diagram'} block is not valid YAML/JSON: {e}", warnings)
+                        continue
+                    warn(f"diagram block: {fixed} item(s) with a second colon were quoted "
+                         f"(the first ': ' splits value and caption); quote such items in the outline", warnings)
                 items.append({"k": "chart" if "chart" in cls else "diagram", "spec": spec})
             else:
                 items.append({"k": "text", "paras": [(0, [(line, False, False)], False) for line in c[1].splitlines()]})

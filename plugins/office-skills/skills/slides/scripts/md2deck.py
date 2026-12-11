@@ -5,7 +5,7 @@
 """md2deck - Markdown outline -> .pptx in one pass, with DeckCraft (headless, over MCP), on a
 corporate template's layouts and master or on a DeckCraft theme.
 
-Usage: md2deck.py IN.md -o OUT.pptx [--template T.pptx|.potx] [--theme NAME]
+Usage: md2deck.py IN.md -o OUT.pptx [--template T.pptx|.potx] [--theme NAME] [--author NAME]
                   [--keep-template-slides] [--preview PREVIEW.png] [--no-credits-slide]
 
 Markdown (pandoc's slide conventions):
@@ -28,6 +28,13 @@ Markdown (pandoc's slide conventions):
 Text with one picture, chart, table or diagram uses a two-content layout (text left); a
 visual alone uses title-only. Images fetched with images.py carry their licence in
 credits.json: md2deck adds it to the slide's notes and a credits slide at the end.
+
+Corporate templates: layouts are chosen by role (cover, section divider, content, two content,
+title only) from the template's own XML when its layouts have custom names and no OOXML type;
+`layouts` in the result says which. A fixed text the template shows on every layout (a
+classification such as "General") is filled on every slide (`labels_filled`); on a cover with
+separate boxes, subtitle, author and date go one per box. Author and Last modified by are
+--author or the front matter's author, else blank: never the template's people.
 
 Last line: RESULT_OK {json} or RESULT_ERROR {json}. Exit 0 / 1, 5 when DeckCraft is missing.
 """
@@ -407,13 +414,73 @@ def title_ph(info):
 
 
 class Builder:
-    def __init__(self, deck, stage, md_dir, meta, warnings):
+    def __init__(self, deck, stage, md_dir, meta, warnings, tinfo=None):
         self.d, self.stage, self.md_dir, self.meta, self.w = deck, stage, md_dir, meta, warnings
+        self.t = tinfo             # TemplateInfo of a corporate template, else None (DeckCraft theme)
+        self.roles = dict(GENERIC)
+        if tinfo:
+            self.roles.update(tinfo.roles())
         self.n_img = 0
         self.credits = []          # (title, creator, license, url)
         self.content_box = None
         self.slide = -1
+        self.labels_filled = set()
+        size = self.d.tool("inspect_document")["slideSize"]
+        self.slide_area = size[0] * size[1]
         self.stats = {"slides": 0, "pictures": 0, "charts": 0, "tables": 0, "diagrams": 0, "notes": 0, "animations": 0}
+
+    def L(self, role):
+        """The layout for a role; a role the template lacks falls back to a title-only slide (the
+        content then goes in text boxes over the content area)."""
+        lay = self.roles.get(role)
+        if lay:
+            return lay
+        for alt in {"content": ("titleOnly",), "two": ("titleOnly",), "section": ("titleOnly", "title"),
+                    "title": ("section", "titleOnly")}.get(role, ()):
+            if self.roles.get(alt):
+                return self.roles[alt]
+        raise RuntimeError(f"the template has no layout usable as {role!r} (layouts: "
+                           f"{', '.join(l['name'] for l in self.t.layouts) if self.t else '?'}); name one with {{layout=...}}")
+
+    def layouts_report(self):
+        return {k: v for k, v in self.roles.items()} if self.t else None
+
+    def phs_of(self, info):
+        """Body-like placeholders of a slide split into (labels, subtitle, big, small): labels are the
+        template's fixed texts (filled, never removed); big ones hold content; small ones (footnotes,
+        team, date...) are filled only on the title slide."""
+        labels, sub, big, small = [], [], [], []
+        for sh in body_phs(info):
+            text = self.t.label_at(info.get("layout"), sh.get("box")) if self.t else None
+            if text:
+                labels.append((sh, text))
+            elif sh.get("placeholder") == "subTitle":
+                sub.append(sh)
+            elif sh.get("box") and sh["box"][2] * sh["box"][3] >= 0.06 * self.slide_area:
+                big.append(sh)
+            else:
+                small.append(sh)
+        order = lambda sh: (round(sh["box"][1]), sh["box"][0]) if sh.get("box") else (0, 0)
+        return labels, sub, sorted(big, key=order), sorted(small, key=order)
+
+    def fill_labels(self, labels):
+        for sh, text in labels:
+            self.set_text(sh["id"], [(0, [(text, False, False)], False)], bullets=False)
+            self.labels_filled.add(text)
+
+    def check_title(self, info, title):
+        """A title longer than its placeholder holds runs into the content below on templates whose
+        title box is one line high and does not shrink text."""
+        t = title_ph(info)
+        if not (self.t and t and t.get("box") and title):
+            return
+        size, caps = self.t.title_style(info.get("layout"))
+        per_line = max(1, int(t["box"][2] / (size * (0.6 if caps else 0.5))))
+        need = -(-len(title) // per_line)
+        fits = max(1, int(t["box"][3] / (size * 1.1)))
+        if need > fits:
+            warn(f"slide {title!r}: the title may need {need} lines but its box holds {fits} at {size:g} pt: "
+                 f"it can run into the content; shorten it (about {per_line * fits} characters fit)", self.w)
 
     # -- helpers
     def new_slide(self, layout, title="", body=""):
@@ -434,9 +501,13 @@ class Builder:
         return self.d.tool("inspect_slide", index=self.slide)
 
     def area(self):
-        """The content area: the body placeholder of a title-and-content slide."""
+        """The content area: the body placeholder of a title-and-content slide (from the template's
+        XML when md2deck chose the layouts itself; under the title of a title-only layout when the
+        template has no title-and-content layout)."""
+        if self.content_box is None and self.t and self.roles["content"] != GENERIC["content"]:
+            self.content_box = self.t.content_box(self.L("content"))
         if self.content_box is None:
-            r = self.d.cmd("slide.new", layout="titleAndContent")
+            r = self.d.cmd("slide.new", layout=self.L("content"))
             info = self.d.tool("inspect_slide", index=r["index"])
             b = body_phs(info)
             size = self.d.tool("inspect_document")["slideSize"]
@@ -461,11 +532,17 @@ class Builder:
         cr = credit_for(p)
         return dst, cr
 
-    def set_text(self, shape_id, paras, bullets=True):
+    def set_text(self, shape_id, paras, bullets=True, box=None):
         """Text of a placeholder or text box: one paragraph per item, tabs for levels, then bold and
-        italic applied by character range."""
+        italic applied by character range. A text box (box given) gets bullets and a size that fits,
+        which a placeholder would take from the template."""
         text = "\n".join("\t" * lvl + plain_text(runs) for lvl, runs, _ in paras)
         self.d.cmd("text.set", id=shape_id, text=text)
+        if box:
+            self.d.cmd("edit.select", ids=[shape_id])
+            self.d.cmd("format.size", size=fit_pt("\n".join(plain_text(r) for _, r, _ in paras), box[2], box[3], lo=14, hi=24))
+            if bullets:
+                self.d.cmd("format.bullets", on=True)
         spans = []
         for p_i, (lvl, runs, _) in enumerate(paras):
             pos = 0
@@ -662,23 +739,45 @@ class Builder:
         if isinstance(m.get("author"), list):
             sub = [str(m.get("subtitle") or "")] + [", ".join(map(str, m["author"]))] + [str(m.get("date") or "")]
             sub = [s for s in sub if s]
-        info = self.new_slide("title", title=title)
-        b = body_phs(info)
-        if sub and b:
-            self.set_text(b[0]["id"], [(0, [(s, False, False)], False) for s in sub], bullets=False)
-        elif sub:
-            warn("the title layout has no subtitle placeholder: subtitle, author and date left out", self.w)
-        for extra in b[1 if sub else 0:]:
-            self.d.cmd("edit.delete", ids=[extra["id"]])
+        info = self.new_slide(self.L("title"), title=title)
+        labels, subs, big, small = self.phs_of(info)
+        self.fill_labels(labels)
+        slots = subs + big + small
+        if self.t and subs and len(slots) > 1 and sub:
+            # a corporate cover with its own boxes for subtitle, author/team and date: one each, in
+            # reading order after the subtitle; what does not fit stacks in the last one
+            fields = [str(m.get("subtitle") or "").strip()] if m.get("subtitle") else [""]
+            fields += [s for s in sub if s not in fields]
+            used = []
+            for i, sh in enumerate(slots):
+                if i >= len(fields):
+                    break
+                rest = fields[i:] if i == len(slots) - 1 else [fields[i]]
+                rest = [x for x in rest if x]
+                if rest:
+                    self.set_text(sh["id"], [(0, [(x, False, False)], False) for x in rest], bullets=False)
+                    used.append(sh["id"])
+            for sh in slots:
+                if sh["id"] not in used:
+                    self.d.cmd("edit.delete", ids=[sh["id"]])
+        else:
+            if sub and slots:
+                self.set_text(slots[0]["id"], [(0, [(s, False, False)], False) for s in sub], bullets=False)
+            elif sub:
+                warn("the title layout has no subtitle placeholder: subtitle, author and date left out", self.w)
+            for extra in slots[1 if sub else 0:]:
+                self.d.cmd("edit.delete", ids=[extra["id"]])
         self.finish({"attr": {}}, info, [])
 
     def section_slide(self, s, with_slide):
         self.d.cmd("section.add", name=s["title"] or "…", at=self.slide + 1)
         if not with_slide:
             return
-        info = self.new_slide(s["attr"].get("layout") or "sectionHeader", title=s["title"])
+        info = self.new_slide(s["attr"].get("layout") or self.L("section"), title=s["title"])
         texts = [it for it in s["items"] if it["k"] == "text"]
-        b = body_phs(info)
+        labels, subs, big, small = self.phs_of(info)
+        self.fill_labels(labels)
+        b = subs + big + small
         if texts and b:
             self.set_text(b[0]["id"], [p for it in texts for p in it["paras"]], bullets=False)
             b = b[1:]
@@ -697,26 +796,34 @@ class Builder:
             groups = cols["cols"] + [[]] * (2 - len(cols["cols"]))
             if texts or visuals:
                 warn(f"slide {s['title']!r}: content outside the columns is left out", self.w)
-            layout = layout or "twoContent"
+            layout = layout or self.L("two")
         elif texts and visuals:
             groups = [texts, visuals]
-            layout = layout or "twoContent"
+            layout = layout or self.L("two")
         elif visuals:
             groups = [visuals]
-            layout = layout or "titleOnly"
+            layout = layout or self.L("titleOnly")
         elif texts:
             groups = [texts]
-            layout = layout or "titleAndContent"
+            layout = layout or self.L("content")
         else:
             groups = []
-            layout = layout or "titleOnly"
+            layout = layout or self.L("titleOnly")
         info = self.new_slide(layout, title=s["title"])
         if not s["title"]:
             t = title_ph(info)
             if t:
                 self.d.cmd("edit.delete", ids=[t["id"]])
-        bodies = body_phs(info)
-        if layout == "titleOnly" or (not bodies and groups):
+        else:
+            self.check_title(info, s["title"])
+        labels, subs, big, small = self.phs_of(info)
+        self.fill_labels(labels)
+        # content goes in the big placeholders only (small ones are footnotes, column headings...)
+        bodies = big if self.t else body_phs(info)
+        if not self.t:
+            subs, small = [], []
+        if layout in ("titleOnly", self.roles.get("titleOnly")) or (not bodies and groups) or (
+                self.t and len(groups) > len(bodies) and len(groups) > 1):
             area = self.area()
             boxes = [area] if len(groups) <= 1 else [[area[0], area[1], area[2] / 2 - 6, area[3]],
                                                       [area[0] + area[2] / 2 + 6, area[1], area[2] / 2 - 6, area[3]]]
@@ -737,10 +844,11 @@ class Builder:
             if gtexts:
                 paras = [p for it in gtexts for p in it["paras"]]
                 bullets = any(it.get("bullets") for it in gtexts)
+                tbox = None
                 if ph_id is None:
                     r = self.d.cmd("insert.textBox", rect=box)
-                    ph_id = r["id"]
-                self.set_text(ph_id, paras, bullets=bullets)
+                    ph_id, tbox = r["id"], box
+                self.set_text(ph_id, paras, bullets=bullets, box=tbox)
                 used.add(ph_id)
                 inc = any(it.get("incremental") for it in gtexts) or (incremental and not any(it.get("incremental") is False for it in gtexts))
                 if inc and len(paras) > 1:
@@ -759,7 +867,7 @@ class Builder:
                     w = (box[2] - 12 * (len(gvis) - 1)) / len(gvis)
                     for k, v in enumerate(gvis):
                         self.place_visual(v, [box[0] + k * (w + 12), box[1], w, box[3]], notes)
-        for b in bodies:   # empty placeholders show "Click to add text" in the editor
+        for b in bodies + subs + small:   # empty placeholders show "Click to add text" in the editor
             if b["id"] not in used and all(b["id"] != sl[0] for sl in slots[:len(groups)]):
                 self.d.cmd("edit.delete", ids=[b["id"]])
         for sid in anim_ids:
@@ -787,12 +895,18 @@ class Builder:
             if line not in seen:
                 seen.add(line)
                 paras.append((0, [(line, False, False)], True))
-        info = self.new_slide("titleAndContent", title=CREDITS_TITLE.get(lang, CREDITS_TITLE["en"]))
-        b = body_phs(info)
-        if b:
-            self.set_text(b[0]["id"], paras)
-            self.d.cmd("edit.select", ids=[b[0]["id"]])
-            self.d.cmd("format.size", size=14)
+        info = self.new_slide(self.L("content"), title=CREDITS_TITLE.get(lang, CREDITS_TITLE["en"]))
+        labels, subs, big, small = self.phs_of(info) if self.t else ([], [], body_phs(info), [])
+        self.fill_labels(labels)
+        if big:
+            target = big[0]["id"]
+        else:   # a title-only fallback: a text box over the content area
+            target = self.d.cmd("insert.textBox", rect=self.area())["id"]
+        self.set_text(target, paras)
+        self.d.cmd("edit.select", ids=[target])
+        self.d.cmd("format.size", size=14)
+        for sh in subs + big[1:] + small:
+            self.d.cmd("edit.delete", ids=[sh["id"]])
 
 
 def fit_pt(text, w, h, lo=11, hi=28):
@@ -834,15 +948,266 @@ def credit_line(cr):
     return line
 
 
+def zread(z: zipfile.ZipFile, name: str):
+    """Read a zip member even when its stored CRC is wrong (corporate templates sometimes carry one
+    damaged entry, typically a picture, that PowerPoint and DeckCraft open anyway).
+    -> (bytes, crc_was_bad)"""
+    try:
+        return z.read(name), False
+    except zipfile.BadZipFile:
+        with z.open(name) as f:
+            f._expected_crc = None          # read the bytes as stored; the copy gets a correct CRC
+            return f.read(), True
+
+
 def norm_template(tpl: Path, dst: Path):
-    """.potx/.potm -> .pptx (only the main part's content type changes)."""
+    """Copy the template for DeckCraft: .potx/.potm -> .pptx (only the main part's content type
+    changes), every entry rewritten so a wrong CRC in the original is repaired.
+    -> names of the entries whose CRC was wrong."""
+    repaired = []
     with zipfile.ZipFile(tpl) as zi, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zo:
         for it in zi.infolist():
-            data = zi.read(it.filename)
+            data, bad = zread(zi, it.filename)
+            if bad:
+                repaired.append(it.filename)
             if it.filename == "[Content_Types].xml":
                 data = re.sub(rb"presentationml\.template\.main\+xml|ms-powerpoint\.template\.macroEnabled\.main\+xml",
                               b"presentationml.presentation.main+xml", data)
             zo.writestr(it, data)
+    return repaired
+
+
+# ---------------------------------------------------------------- corporate templates
+
+EMU_PT = 12700
+BODYISH = ("body", "obj", "subTitle", None)
+ROLE_TYPES = {"title": "title", "section": "secHead", "content": "obj", "two": "twoObj", "titleOnly": "titleOnly"}
+GENERIC = {"title": "title", "section": "sectionHeader", "content": "titleAndContent", "two": "twoContent",
+           "titleOnly": "titleOnly"}
+ROLE_HINT = {"title": r"cover|title|portada|t[i\u00ed]tulo|titel|titre", "section": r"section|divider|header|break|secci",
+             "content": r"content|text|contenido|inhalt|contenu", "two": r"two|2|column|dos|zwei|deux",
+             "titleOnly": r"title ?only|titleonly|solo|nur|seul"}
+
+
+def font_installed(name: str):
+    """Is a font installed, by family, full or PostScript name? None when fontconfig is missing.
+    (DeckCraft reports a theme font such as 'CorpSans-Regular', a PostScript name, as missing
+    even when its family is installed.)"""
+    if not shutil.which("fc-list"):
+        return None
+    for key in ("family", "fullname", "postscriptname"):
+        r = subprocess.run(["fc-list", f":{key}={name}", "family"], capture_output=True, text=True)
+        if r.stdout.strip():
+            return True
+    return False
+
+
+class TemplateInfo:
+    """What the template's own XML says about its layouts: names, OOXML types, placeholders (kind,
+    box in points, prompt text), title style, fonts. DeckCraft reports layout names only; templates
+    made in-house often have custom layouts with no type, so md2deck reads the roles from the XML."""
+
+    def __init__(self, path: Path):
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            rd = lambda n: zread(z, n)[0].decode("utf-8", "replace")
+            pres = rd("ppt/presentation.xml")
+            m = re.search(r'<p:sldSz[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"', pres)
+            self.size = (int(m.group(1)) / EMU_PT, int(m.group(2)) / EMU_PT) if m else (960.0, 540.0)
+            masters = sorted(n for n in names if re.fullmatch(r"ppt/slideMasters/slideMaster\d+\.xml", n))
+            self.master = rd(masters[0]) if masters else ""
+            self.master_boxes = {}
+            for sp in re.findall(r"<p:sp>.*?</p:sp>", self.master, re.S):
+                ph = self._ph(sp)
+                if ph and ph["box"]:
+                    self.master_boxes.setdefault(ph["type"], ph["box"])
+            lay_files = sorted((n for n in names if re.fullmatch(r"ppt/slideLayouts/slideLayout\d+\.xml", n)),
+                               key=lambda n: int(re.findall(r"\d+", n)[-1]))
+            self.layouts = []
+            for n in lay_files:
+                x = rd(n)
+                nm = re.search(r'<p:cSld[^>]*\bname="([^"]*)"', x)
+                ty = re.search(r'<p:sldLayout\b[^>]*\btype="([^"]+)"', x)
+                phs = [p for p in (self._ph(sp) for sp in re.findall(r"<p:(?:sp|pic)>.*?</p:(?:sp|pic)>", x, re.S)) if p]
+                for p in phs:
+                    if not p["box"]:
+                        p["box"] = self.master_boxes.get(p["type"]) or self.master_boxes.get(
+                            {"ctrTitle": "title", "subTitle": "body", "obj": "body", None: "body"}.get(p["type"], ""))
+                self.layouts.append({"name": nm.group(1) if nm else n, "type": ty.group(1) if ty else None,
+                                     "phs": phs, "xml": x, "file": n})
+            self.fonts = {}
+            for n in names:
+                if re.fullmatch(r"ppt/(theme/theme\d+|slideMasters/slideMaster\d+|slideLayouts/slideLayout\d+)\.xml", n):
+                    if n.startswith("ppt/theme/") and not self._is_main_theme(z, n, names):
+                        continue
+                    for f in re.findall(r'<a:latin typeface="([^"]+)"', rd(n)):
+                        if not f.startswith("+"):
+                            self.fonts.setdefault(f, set()).add(n.rsplit("/", 1)[-1].removesuffix(".xml"))
+        self.labels = self._labels()
+
+    @staticmethod
+    def _is_main_theme(z, n, names):
+        """The theme of the slide master (not of the notes or handout master)."""
+        rels = [r for r in names if re.fullmatch(r"ppt/slideMasters/_rels/slideMaster\d+\.xml\.rels", r)]
+        return any(n.rsplit("/", 1)[-1] in zread(z, r)[0].decode("utf-8", "replace") for r in rels)
+
+    @staticmethod
+    def _ph(sp):
+        m = re.search(r"<p:ph\b([^>]*)/?>", sp)
+        if not m:
+            return None
+        attrs = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+        off = re.search(r'<a:off x="(-?\d+)" y="(-?\d+)"/>\s*<a:ext cx="(\d+)" cy="(\d+)"', sp)
+        box = [int(v) / EMU_PT for v in off.groups()] if off else None
+        return {"type": attrs.get("type"), "idx": attrs.get("idx"), "box": box,
+                "prompt": "".join(re.findall(r"<a:t>([^<]*)</a:t>", sp)).strip(),
+                "custom": attrs.get("hasCustomPrompt") == "1"}
+
+    def area_of(self, box):
+        return (box[2] * box[3]) / (self.size[0] * self.size[1]) if box else 0
+
+    def _labels(self):
+        """Fixed texts the template puts in a small placeholder of (almost) every layout, such as a
+        classification label ("General", "Internal"): a custom prompt that is meant to be shown.
+        They are filled on every slide instead of being removed. Footnote prompts that appear on
+        only some layouts stay out (they are instructions, not labels)."""
+        with_ph = [l for l in self.layouts if l["phs"]]
+        count = {}
+        for l in with_ph:
+            for t in {p["prompt"] for p in l["phs"] if p["custom"] and p["prompt"] and p["type"] in BODYISH
+                      and self.area_of(p["box"]) < 0.015 and len(p["prompt"]) <= 30}:
+                count[t] = count.get(t, 0) + 1
+        return {t for t, c in count.items() if len(with_ph) >= 3 and c >= 0.9 * len(with_ph)}
+
+    def layout(self, name):
+        return next((l for l in self.layouts if l["name"] == name), None)
+
+    def match(self, layout_name, box, tol=2.0):
+        """The template placeholder at a slide placeholder's box (DeckCraft gives no idx)."""
+        l = self.layout(layout_name)
+        if not l or not box:
+            return None
+        for p in l["phs"]:
+            if p["box"] and all(abs(a - b) <= tol for a, b in zip(p["box"], box)):
+                return p
+        return None
+
+    def label_at(self, layout_name, box):
+        p = self.match(layout_name, box)
+        return p["prompt"] if p and p["prompt"] in self.labels else None
+
+    def _big(self, l):
+        return [p for p in l["phs"] if p["type"] in ("body", "obj", None) and self.area_of(p["box"]) >= 0.06]
+
+    def roles(self):
+        """Generic role -> layout name. A role whose OOXML type exists keeps DeckCraft's generic name
+        (unchanged behaviour); otherwise the layout is chosen by its placeholders and name."""
+        out = {}
+        for role, ty in ROLE_TYPES.items():
+            if any(l["type"] == ty for l in self.layouts):
+                out[role] = GENERIC[role]
+                continue
+            cands = []
+            for i, l in enumerate(self.layouts):
+                kinds = [p["type"] for p in l["phs"]]
+                pics = kinds.count("pic")
+                big = self._big(l)
+                has_ctr, has_title, has_sub = "ctrTitle" in kinds, "title" in kinds or "ctrTitle" in kinds, "subTitle" in kinds
+                if role == "title":
+                    ok = has_ctr or (has_title and has_sub and not big and re.search(ROLE_HINT["title"], l["name"], re.I))
+                    score = 2 * has_sub - pics
+                elif role == "section":
+                    # a divider: title and a subtitle, or a section-like name (its text box may be big)
+                    ok = has_title and not has_ctr and not pics and len(big) <= 1 and (
+                        has_sub or re.search(ROLE_HINT["section"], l["name"], re.I))
+                    score = has_sub - len(big)
+                elif role == "content":
+                    ok = has_title and not has_ctr and len(big) == 1 and not pics
+                    score = -3 if re.search(ROLE_HINT["section"], l["name"], re.I) else 0
+                elif role == "two":
+                    ok = (has_title and not has_ctr and len(big) == 2 and not pics
+                          and abs(big[0]["box"][1] - big[1]["box"][1]) < 0.1 * self.size[1])
+                    score = 0
+                else:   # titleOnly
+                    ok = has_title and not has_ctr and not has_sub and not big and not pics
+                    score = 0
+                if ok:
+                    hint = 3 if re.search(ROLE_HINT[role], l["name"], re.I) else 0
+                    cands.append((-(score + hint), i, l["name"]))
+            out[role] = min(cands)[2] if cands else None
+        return out
+
+    def content_box(self, layout_name):
+        """The body box of a title-and-content layout, or the area under the title of a title-only
+        layout (down to the first small placeholder below, such as a footnote)."""
+        l = self.layout(layout_name)
+        if not l:
+            return None
+        big = self._big(l)
+        if big:
+            return big[0]["box"]
+        t = next((p for p in l["phs"] if p["type"] in ("title", "ctrTitle") and p["box"]), None)
+        if not t:
+            return None
+        W, H = self.size
+        top = t["box"][1] + t["box"][3] + 0.04 * H
+        below = [p["box"][1] for p in l["phs"] if p["box"] and p["box"][1] > top and p is not t]
+        bottom = min(below + [0.93 * H]) - 0.03 * H
+        return [round(t["box"][0], 2), round(top, 2), round(t["box"][2], 2), round(bottom - top, 2)]
+
+    def title_style(self, layout_name):
+        """(size in pt, all caps) of the title placeholder: layout first, then the master."""
+        size, caps = None, None
+        l = self.layout(layout_name)
+        for src in ([re.search(r'<p:ph type="(?:title|ctrTitle)".*?</p:sp>', l["xml"], re.S)] if l else []) + \
+                   [re.search(r"<p:titleStyle>.*?</p:titleStyle>", self.master, re.S)]:
+            if not src:
+                continue
+            d = re.search(r"<a:lvl1pPr\b.*?<a:defRPr\b([^>]*)", src.group(0), re.S)
+            if d:
+                a = dict(re.findall(r'(\w+)="([^"]*)"', d.group(1)))
+                size = size or (int(a["sz"]) / 100 if "sz" in a else None)
+                caps = caps if caps is not None else (a["cap"] == "all" if "cap" in a else None)
+        return size or 32.0, bool(caps)
+
+    def missing_fonts(self):
+        """Fonts the theme, master or layouts name that are not installed: {font: [where]}."""
+        out = {}
+        for f, where in self.fonts.items():
+            if font_installed(f) is False:
+                out[f] = sorted(where)
+        return out
+
+
+def set_people(pptx: Path, author: str):
+    """Author / Last modified by = the author given, or blank: the template's people are not the
+    authors of the new deck (DeckCraft keeps the template's Last modified by, revision and dates).
+    New dates, revision 1, no last printed. -> True if the template's people were cleared."""
+    import datetime as dt
+    tmp = pptx.with_name(pptx.name + ".people")
+    cleared = False
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    with zipfile.ZipFile(pptx) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
+        for it in zi.infolist():
+            data = zi.read(it.filename)
+            if it.filename == "docProps/core.xml":
+                x = data.decode("utf-8")
+                before = re.findall(r"<(?:dc:creator|cp:lastModifiedBy)>([^<]*)<", x)
+                cleared = any(b and b != esc(author or "") for b in before)
+                for tag, val in (("dc:creator", esc(author or "")), ("cp:lastModifiedBy", esc(author or "")),
+                                 ("cp:revision", "1")):
+                    if re.search(f"<{tag}>", x) or re.search(f"<{tag}/>", x):
+                        x = re.sub(f"<{tag}>[^<]*</{tag}>|<{tag}/>", f"<{tag}>{val}</{tag}>", x)
+                    else:
+                        x = x.replace("</cp:coreProperties>", f"<{tag}>{val}</{tag}></cp:coreProperties>")
+                for tag in ("dcterms:created", "dcterms:modified"):
+                    x = re.sub(f"(<{tag}[^>]*>)[^<]*(</{tag}>)", rf"\g<1>{now}\g<2>", x)
+                x = re.sub(r"<cp:lastPrinted>[^<]*</cp:lastPrinted>", "", x)
+                data = x.encode("utf-8")
+            zo.writestr(it, data)
+    tmp.replace(pptx)
+    return cleared
 
 
 def main():
@@ -855,6 +1220,8 @@ def main():
     ap.add_argument("--keep-template-slides", action="store_true", help="keep the template's own slides")
     ap.add_argument("--preview", default="", help="PNG contact sheet of the result (rendered with oo_render)")
     ap.add_argument("--no-credits-slide", action="store_true")
+    ap.add_argument("--author", default="", help="Author and Last modified by (default: front matter 'author'; else "
+                                                 "blank, never the template's people)")
     a = ap.parse_args()
     warnings = []
     md = Path(a.markdown).resolve()
@@ -882,16 +1249,28 @@ def main():
     deck = None
     try:
         deck = Deck(stage)
+        tinfo = None
         if tpl:
             t2 = stage / "template.pptx"
-            if tpl.suffix.lower() in (".potx", ".potm"):
-                norm_template(tpl, t2)
-            else:
-                shutil.copyfile(tpl, t2)
+            try:
+                repaired = norm_template(tpl, t2)
+            except zipfile.BadZipFile as e:
+                raise RuntimeError(f"the template is not a valid .pptx/.potx: {e}")
+            if repaired:
+                warn(f"the template has entries with a wrong checksum (CRC), repaired in the copy used: "
+                     f"{', '.join(repaired)}", warnings)
+            tinfo = TemplateInfo(t2)
             r = deck.tool("open_presentation", path=str(t2))
-            if r.get("missingFonts"):
-                warn(f"fonts used by the template are not installed here: {', '.join(r['missingFonts'])} "
-                     "(the deck keeps them; renders here use substitutes)", warnings)
+            # DeckCraft names a theme font by its PostScript name and reports it missing even when its
+            # family is installed: ask fontconfig before warning
+            missing = {f: ["theme"] for f in (r.get("missingFonts") or []) if font_installed(f) is not True}
+            for f, where in tinfo.missing_fonts().items():
+                missing.setdefault(f, []).extend(w for w in where if w not in missing.get(f, []))
+            if missing:
+                warn("fonts the template uses are not installed here: "
+                     + "; ".join(f"{f} (in {', '.join(w)})" for f, w in sorted(missing.items()))
+                     + " (the deck keeps them; renders here use substitutes; text in a master style that uses "
+                       "them, e.g. a deep list level, will look different on machines without them)", warnings)
             if r.get("lostSlides") or r.get("importWarnings"):
                 warn(f"DeckCraft import notes: {r.get('lostSlides') or ''} {r.get('importWarnings') or ''}", warnings)
             n0 = len(deck.tool("inspect_document")["slides"])
@@ -900,7 +1279,7 @@ def main():
                     deck.cmd("slide.delete", index=0)
         else:
             deck.tool("new_presentation", blank=True, **({"theme": a.theme} if a.theme else {}))
-        b = Builder(deck, stage, md.parent, meta, warnings)
+        b = Builder(deck, stage, md.parent, meta, warnings, tinfo)
         if tpl and a.keep_template_slides:
             b.slide = len(deck.tool("inspect_document")["slides"]) - 1
         b.area()   # measured before any slide is added
@@ -919,9 +1298,10 @@ def main():
             deck.cmd("format.languageAll", lang=tag)
         if meta.get("slide_numbers") is not None:
             deck.cmd("design.headerFooter", slideNumber=bool(meta["slide_numbers"]), hideOnTitle=True, all=True)
+        author = a.author or (", ".join(map(str, meta["author"])) if isinstance(meta.get("author"), list)
+                              else str(meta.get("author") or ""))
         if meta.get("title"):
-            deck.cmd("file.properties", title=str(meta["title"]),
-                     **({"author": str(meta["author"])} if isinstance(meta.get("author"), str) else {}))
+            deck.cmd("file.properties", title=str(meta["title"]))
         raw = stage / "deck-raw.pptx"
         deck.tool("save_presentation", path=str(raw))
         deck.close()
@@ -932,12 +1312,21 @@ def main():
         if not last.startswith("RESULT_OK"):
             raise RuntimeError(f"pptx_fix failed: {(last or fix.stderr.strip())[-400:]}")
         fixed = json.loads(last.split(" ", 1)[1])
+        cleared = set_people(stage / "deck.pptx", author)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = out.with_name(out.name + ".part")
         shutil.copyfile(stage / "deck.pptx", tmp_out)
         tmp_out.replace(out)
         report = {"output": str(out), **b.stats, "template": str(tpl) if tpl else None,
                   "credits": len({credit_line(c) for c in b.credits}), "fixed": fixed.get("fixed", {})}
+        if tinfo:
+            report["layouts"] = b.layouts_report()
+            if b.labels_filled:
+                report["labels_filled"] = sorted(b.labels_filled)
+        if author:
+            report["author"] = author
+        if cleared:
+            report["template_author_cleared"] = True
         if a.preview:
             pv = subprocess.run(["uv", "run", "-q", "--script", str(HERE / "deck_preview.py"), str(out), a.preview],
                                 capture_output=True, text=True)

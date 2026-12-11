@@ -2,6 +2,43 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.3] - 2026-12-11
+
+`md2deck` with corporate PowerPoint templates made in-house (custom layout names, no layout types).
+
+- Layouts are chosen by role (cover, section divider, content, two content, title only) from the
+  template's own XML when its layouts have no OOXML type; before, md2deck stopped with
+  `no layout "titleAndContent"`. Templates whose layouts carry types keep DeckCraft's generic
+  names (unchanged). The result's `layouts` lists the choice; a role the template lacks falls back
+  to the title-only layout, with the text in a box over the content area (now with bullets and a
+  size that fits, instead of unbulleted 12 pt text).
+- A fixed text the template shows in a small placeholder of (almost) every layout, such as a
+  classification label ("General", "Internal"), is filled on every slide (`labels_filled`); before,
+  it was deleted with the other empty placeholders. Content goes only into the big placeholders
+  (not into column headings or footnote boxes).
+- A cover with separate boxes gets subtitle, author and date one per box, in reading order; before,
+  all three were stacked in the first body placeholder.
+- Fonts: a font DeckCraft reports missing is checked with fontconfig by family, full and
+  PostScript name (a theme font such as `Sans-Regular` was reported missing although installed),
+  and fonts the theme, master or layouts name that are not installed are listed with where they
+  are used.
+- A template whose zip has an entry with a wrong CRC is repaired in the working copy (warning);
+  before, a `.potx` with one failed to convert.
+- `--author`: Author and Last modified by are `--author` or the front matter's author, else blank;
+  never the template's people, which DeckCraft kept (Last modified by, revision, dates). New dates,
+  revision 1 (`template_author_cleared`).
+- A content title longer than its title box holds (one line high, no shrinking, size and caps from
+  the template) is warned about: it runs into the content.
+- `slides` SKILL.md documents all of it.
+- Tests: `selftest slides` builds a synthetic corporate template with those traits and checks
+  `md2deck-template-layouts-by-role`, `md2deck-template-warnings-crc-fonts-title` and
+  `md2deck-template-label-cover-people`.
+- `slides` SKILL.md: the schema validator (the docx skill's, which also takes a .pptx) reports on
+  slides only the defects PowerPoint refuses or repairs, not every schema error, so "All
+  validations PASSED!" does not mean schema-perfect XML. `selftest slides` checks that scope
+  (`validator-scope-as-documented`: an empty text body fails, an unknown element passes), so the
+  note is flagged if the validator changes.
+
 ## [0.1.2] - 2026-12-10
 
 `md2docx` with corporate templates as companies ship them, and GitHub-style Markdown.

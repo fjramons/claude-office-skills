@@ -611,6 +611,30 @@ PY2
       printf '%s' "$out" | jq_ 'not d["problems"] and d["applied"]==1' && ok "slides.edit-overlapping-edits-not-an-error" || ko "slides.edit-overlapping-edits-not-an-error" "$out"
       out=$("${POPS[@]}" edit "$S/in.pptx" "$S/e.json" -o "$S/in.pptx" 2>&1)
       [[ $out == *RESULT_ERROR* ]] && ok "slides.edit-never-overwrites" || ko "slides.edit-never-overwrites" "$out"
+      # the slides SKILL.md says what the docx validator catches on a .pptx: defects PowerPoint
+      # refuses (an empty text body) fail; other schema errors (an unknown element) do not
+      VAL=$("$SK/word/scripts/check" 2>/dev/null | python3 -c 'import json,sys
+for l in sys.stdin:
+    l = l.strip()
+    if l.startswith("{"): print(json.loads(l).get("docx_validator", ""))')
+      if [[ -n $VAL && -f $VAL ]]; then
+        python3 - "$S/in.pptx" "$S/val-fatal.pptx" "$S/val-nit.pptx" <<'PY2'
+import re, sys, zipfile
+src, fatal, nit = sys.argv[1:4]
+for dst, kind in ((fatal, "fatal"), (nit, "nit")):
+    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zo:
+        for it in zi.infolist():
+            d = zi.read(it.filename)
+            if it.filename == "ppt/slides/slide1.xml":
+                d = re.sub(rb"<p:txBody>.*?</p:txBody>", b"<p:txBody></p:txBody>", d, count=1, flags=re.S) if kind == "fatal" \
+                    else d.replace(b"<p:cSld", b"<p:notAnElement/><p:cSld", 1)
+            zo.writestr(it, d)
+PY2
+        v() { (cd "$(dirname "$(dirname "$(dirname "$VAL")")")" && uv run -q --with defusedxml --with lxml python3 "$VAL" "$1" >/dev/null 2>&1); echo $?; }
+        r0=$(v "$S/in.pptx"); r1=$(v "$S/val-fatal.pptx"); r2=$(v "$S/val-nit.pptx")
+        [[ $r0 == 0 && $r1 == 1 && $r2 == 0 ]] && ok "slides.validator-scope-as-documented" \
+          || ko "slides.validator-scope-as-documented" "clean=$r0 empty-txBody=$r1 unknown-element=$r2 (expected 0 1 0): update the validation note in slides/SKILL.md"
+      else sk "slides.validator-scope-as-documented" "docx skill validator not installed"; fi
     else ko "slides.inputs" "python-pptx deck not built"; fi
     if found deckcraft && command -v pandoc >/dev/null; then
       cat > "$S/logo.svg" <<'SVG'
@@ -689,6 +713,103 @@ ok = ("Speaker notes here." in notes and any(x.startswith("ppt/embeddings/") and
 sys.exit(0 if ok else 1)
 PY2
       else ko "slides.md2deck-builds" "$(printf '%s' "$out" | tail -c 400)"; fi
+      # a corporate template as companies make them: custom layout names with no OOXML type, a
+      # classification label on every layout, a cover with team and date boxes, a master font that
+      # is not installed, a theme font named by its PostScript name, the template's people in the
+      # properties and one entry with a wrong CRC
+      PSFONT=$(fc-list --format '%{postscriptname}|%{family[0]}\n' 2>/dev/null | awk -F'|' '$1!="" && $1!=$2 && $1 !~ / / {print $1; exit}')
+      uv run -q --with "python-pptx>=1,<2" python3 - "$S/corp.potx" "${PSFONT:-Calibri}" <<'PY2' >/dev/null 2>&1
+import copy, re, sys, zipfile
+from lxml import etree
+from pptx import Presentation
+from pptx.util import Emu
+out, psfont = sys.argv[1], sys.argv[2]
+P = "http://schemas.openxmlformats.org/presentationml/2006/main"; A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+def ph_sp(idx, x, y, cx, cy, text, custom):
+    cust = ' hasCustomPrompt="1"' if custom else ""
+    return etree.fromstring(
+        f'<p:sp xmlns:p="{P}" xmlns:a="{A}"><p:nvSpPr><p:cNvPr id="{900 + idx}" name="Box {idx}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
+        f'<p:nvPr><p:ph type="body" sz="quarter" idx="{idx}"{cust}/></p:nvPr></p:nvSpPr>'
+        f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm></p:spPr>'
+        f'<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>')
+prs = Presentation()
+names = ["Cover A", "Body Grid", "Break Page", "Split View", "Compare", "Heading", "Empty", "Caption Text",
+         "Caption Picture", "Vertical A", "Vertical B"]
+W, H = prs.slide_width, prs.slide_height
+for lay, nm in zip(prs.slide_layouts, names):
+    lay.name = nm
+    tree = lay.shapes._spTree
+    tree.append(ph_sp(90, W - 1400000, H - 330000, 1200000, 250000, "Internal", True))
+    if nm == "Cover A":
+        tree.append(ph_sp(13, 457200, H - 1100000, 3500000, 400000, "Team", False))
+        tree.append(ph_sp(14, 4800000, H - 1100000, 3500000, 400000, "Date", False))
+cp = prs.core_properties
+cp.author, cp.last_modified_by, cp.revision = "Template Author", "Template Editor", 42
+tmp = out + ".tmp.pptx"; prs.save(tmp)
+with zipfile.ZipFile(tmp) as zi, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
+    for it in zi.infolist():
+        d = zi.read(it.filename)
+        if it.filename.startswith("ppt/slideLayouts/slideLayout") and it.filename.endswith(".xml"):
+            d = re.sub(rb'(<p:sldLayout\b[^>]*?)\s+type="[^"]+"', rb"\1", d)
+        elif it.filename == "ppt/slideMasters/slideMaster1.xml":
+            d = re.sub(rb'(<a:lvl5pPr\b.*?<a:latin typeface=")\+mn-lt(")', rb"\1Imaginary Sans 9\2", d, count=1, flags=re.S)
+        elif it.filename == "ppt/theme/theme1.xml":
+            d = re.sub(rb'(<a:minorFont><a:latin typeface=")[^"]+', b"\\1" + psfont.encode(), d)
+        elif it.filename == "[Content_Types].xml":
+            d = d.replace(b"presentationml.presentation.main+xml", b"presentationml.template.main+xml")
+        zo.writestr(it, d)
+    zo.getinfo("docProps/thumbnail.jpeg").CRC ^= 0x5A5A   # the central directory now disagrees
+PY2
+      cat > "$S/corp.md" <<'MD'
+---
+title: Corporate template deck
+subtitle: Layouts chosen by role
+author: Selftest Team
+date: January 2027
+---
+
+# Part one
+
+## Short points
+- First point
+- Second point
+
+## Two sides
+:::: columns
+::: column
+- Left
+:::
+::: column
+- Right
+:::
+::::
+
+## A title far too long to fit on one line of this template's title placeholder at its size
+- Point
+MD
+      if [[ -f $S/corp.potx ]]; then
+        out=$(cd "$S" && uv run -q --script "$SK/slides/scripts/md2deck.py" corp.md -o "$S/corp.pptx" --template "$S/corp.potx" 2>/dev/null)
+        if printf '%s' "$out" | tail -1 | grep -q '^RESULT_OK'; then
+          printf '%s' "$out" | jq_ 'd["layouts"]=={"title":"Cover A","section":"Break Page","content":"Body Grid","two":"Split View","titleOnly":"Heading"}' \
+            && ok "slides.md2deck-template-layouts-by-role" || ko "slides.md2deck-template-layouts-by-role" "$(printf '%s' "$out" | tail -c 400)"
+          printf '%s' "$out" | PSFONT="$PSFONT" jq_ 'any("wrong checksum" in w and "thumbnail.jpeg" in w for w in d["warnings"]) and any("Imaginary Sans 9" in w for w in d["warnings"]) and any("title may need" in w and "far too long" in w for w in d["warnings"]) and not any(__import__("os").environ.get("PSFONT") and __import__("os").environ["PSFONT"] in w for w in d["warnings"])' \
+            && ok "slides.md2deck-template-warnings-crc-fonts-title" || ko "slides.md2deck-template-warnings-crc-fonts-title" "$(printf '%s' "$out" | tail -c 600)"
+          python3 - "$S/corp.pptx" "$out" <<'PY2' && ok "slides.md2deck-template-label-cover-people" || ko "slides.md2deck-template-label-cover-people" "label, cover fields or people wrong"
+import json, re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); rep = json.loads(sys.argv[2].strip().splitlines()[-1].split(" ", 1)[1])
+slides = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[0]))
+xml = [z.read(n).decode() for n in slides]
+shapes = lambda x: ["".join(re.findall(r"<a:t>([^<]*)</a:t>", sp)) for sp in re.findall(r"<p:sp>.*?</p:sp>", x, re.S)]
+core = z.read("docProps/core.xml").decode()
+cover = shapes(xml[0])
+ok = (rep.get("labels_filled") == ["Internal"] and all("<a:t>Internal</a:t>" in x for x in xml)
+      and "Layouts chosen by role" in cover and "Selftest Team" in cover and "January 2027" in cover
+      and "<dc:creator>Selftest Team</dc:creator>" in core and "<cp:lastModifiedBy>Selftest Team</cp:lastModifiedBy>" in core
+      and "<cp:revision>1</cp:revision>" in core and "Template" not in core and rep.get("template_author_cleared") is True)
+sys.exit(0 if ok else 1)
+PY2
+        else ko "slides.md2deck-template-builds" "$(printf '%s' "$out" | tail -c 400)"; fi
+      else ko "slides.md2deck-template-inputs" "synthetic corporate template not built"; fi
     else sk "slides.md2deck-*" "DeckCraft or pandoc not installed"; fi
   else sk "slides.*" "uv not installed"; fi
 fi

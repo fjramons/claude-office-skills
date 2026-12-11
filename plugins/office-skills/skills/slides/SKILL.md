@@ -13,7 +13,7 @@ before the first write in a session, §3 on first use.
 | Script (quote the paths: they may contain spaces) | Use |
 |---|---|
 | `"${CLAUDE_SKILL_DIR}/scripts/check"` | status: DeckCraft, pandoc, uv, render engines, SVG renderer, template |
-| `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/md2deck.py" IN.md -o OUT.pptx [--template T] [--preview P.png]` | a whole deck from a Markdown outline, in one pass |
+| `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/md2deck.py" IN.md -o OUT.pptx [--template T] [--author NAME] [--preview P.png]` | a whole deck from a Markdown outline, in one pass |
 | `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/deck_preview.py" DECK P.png` | every slide in one image (rendered by ONLYOFFICE) |
 | `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/images.py" search\|fetch\|credits …` | openly licensed photos, with their credits |
 | `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/pptx_ops.py" dump\|edit …` | read a deck; change text in a received deck |
@@ -117,10 +117,28 @@ common.md §3 (quick path when `STATUS ok`).
      --template "<template>" --preview "<scratch>/preview.png"
    ```
 
-   Read `warnings` (missing template fonts, text that may not fit, content left out) and the
-   preview; fix the outline and rebuild until it looks right. Layout names in `{layout=…}` are the
-   template's own (the error lists them).
-6. **Finishing touches md2deck cannot express** (a shape, a colour, a picture style, an animation
+   Read `warnings` (missing template fonts, titles too long for the title box, text that may not
+   fit, content left out) and the preview; fix the outline and rebuild until it looks right.
+   Layout names in `{layout=…}` are the template's own (the error lists them).
+
+   **Corporate templates made in-house** often have custom layout names (`Cover_Purple`,
+   `TitleOnly`, `Title+3Columns`…) and no standard layout types. md2deck then picks a layout per
+   role (cover, section divider, content, two content, title only) from the template's
+   placeholders and names, and reports them in `layouts`; a role the template lacks (no
+   title-and-content layout, say) falls back to the title-only layout with the text in a box over
+   the content area. Check `layouts` against the preview and override a slide with `{layout=…}`
+   when the choice is wrong. Also handled for these templates, and worth telling the user:
+   - a fixed text shown on every layout, such as a classification label ("General",
+     "Internal"), is filled on every slide (`labels_filled`) instead of being removed;
+   - on a cover with separate boxes, `subtitle`, `author` and `date` go one per box;
+   - fonts the master or layouts name that are not installed here are listed (a theme font that
+     is installed under another name is not);
+   - an entry with a wrong checksum in the template's zip is repaired in the working copy.
+6. **Author.** Author and Last modified by are `--author` or the front matter's `author`; without
+   either they are blank, never the template's people (`template_author_cleared`). Pass the
+   name the user wants in the file (their work identity), and keep personal names off the slides
+   unless they ask.
+7. **Finishing touches md2deck cannot express** (a shape, a colour, a picture style, an animation
    path): open the result with the DeckCraft MCP tools (`open_presentation`, `inspect_slide`,
    `run_command`, `render_slide`), save to the same output with `save_presentation`, then run
    `pptx_fix` on it. Only on decks this skill made: see §2 for decks from others.
@@ -176,7 +194,10 @@ inserted with `insert.video` (H.264 MP4). If media-skills is not installed, say 
   "Edit Data", and removes the placeholder title "Chart Title".
 - Schema validation when `check` (word skill) lists `docx_validator`: it validates .pptx too
   (`uv run --with defusedxml --with lxml python3 "<docx_validator>" DECK.pptx`, run from two
-  folders above it).
+  folders above it). On slides, layouts and masters it reports only the defects PowerPoint
+  refuses or "repairs" (a colour that is not six hex digits, a NaN position or size, an unknown
+  dash style, an empty text body…), not every schema error: "All validations PASSED!" means
+  PowerPoint will open the deck, not that its XML is schema-perfect.
 - A PDF: `oo_render DECK.pptx DECK.pdf`; handouts or notes pages: DeckCraft `export` with
   `layout: handouts|notes`.
 - DeckCraft's SmartArt (`insert.smartArt`) is not used: ONLYOFFICE cannot open it. Diagrams are

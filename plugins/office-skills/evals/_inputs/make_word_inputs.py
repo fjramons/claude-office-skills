@@ -221,7 +221,20 @@ def locked(dest):
     (dest / ".~lock.informe-trimestral.docx#").write_text(",Usuario,equipo-01,10.01.2026 10:00,file:///opt/onlyoffice;\n")
 
 
-CASES = {"word-review-contract-tracked": contract, "word-colleague-changes": colleague,
+def last_editor(dest):
+    """A colleague's offer saved with her work account: Author and Last modified by are her
+    directory name."""
+    d = Document()
+    d.add_heading("Oferta de soporte técnico 2026", 0)
+    d.add_paragraph("El servicio incluye soporte en horario de 8:00 a 18:00 de lunes a viernes.")
+    d.add_paragraph("La cuota anual es de 9.600 euros, IVA no incluido.")
+    d.add_paragraph("La oferta es válida hasta el 31 de marzo de 2026.")
+    cp = d.core_properties
+    cp.author = cp.last_modified_by = "Laura Gil (OPS2 R)"; cp.created = cp.modified = FIXED; cp.revision = 3
+    d.save(dest / "oferta-soporte.docx")
+
+
+CASES = {"word-edit-sets-last-editor": last_editor, "word-review-contract-tracked": contract, "word-colleague-changes": colleague,
          "word-compare-versions": versions, "word-translate-keep-format": translate,
          "word-open-document-guard": locked}
 

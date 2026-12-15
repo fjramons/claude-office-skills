@@ -34,7 +34,8 @@ title only) from the template's own XML when its layouts have custom names and n
 `layouts` in the result says which. A fixed text the template shows on every layout (a
 classification such as "General") is filled on every slide (`labels_filled`); on a cover with
 separate boxes, subtitle, author and date go one per box. Author and Last modified by are
---author or the front matter's author, else blank: never the template's people.
+--author or the front matter's author, else the user's identity for the document's organisation
+(`office-config identity`), else blank: never the template's people.
 
 Last line: RESULT_OK {json} or RESULT_ERROR {json}. Exit 0 / 1, 5 when DeckCraft is missing.
 """
@@ -1256,7 +1257,8 @@ def main():
     ap.add_argument("--preview", default="", help="PNG contact sheet of the result (rendered with oo_render)")
     ap.add_argument("--no-credits-slide", action="store_true")
     ap.add_argument("--author", default="", help="Author and Last modified by (default: front matter 'author'; else "
-                                                 "blank, never the template's people)")
+                                                 "your identity for the document's organisation, office-config identity; else blank, "
+                                                 "never the template's people)")
     a = ap.parse_args()
     warnings = []
     md = Path(a.markdown).resolve()
@@ -1335,6 +1337,10 @@ def main():
             deck.cmd("design.headerFooter", slideNumber=bool(meta["slide_numbers"]), hideOnTitle=True, all=True)
         author = a.author or (", ".join(map(str, meta["author"])) if isinstance(meta.get("author"), list)
                               else str(meta.get("author") or ""))
+        if not author:   # the user's identity for the document's organisation (office-config identity)
+            import officeidentity as oi
+            ident, _src = oi.resolve(for_path=a.markdown, doc=a.template or None)
+            author = ident["name"] if ident else ""
         if meta.get("title"):
             deck.cmd("file.properties", title=str(meta["title"]))
         raw = stage / "deck-raw.pptx"

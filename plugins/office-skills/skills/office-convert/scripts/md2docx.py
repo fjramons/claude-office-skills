@@ -700,6 +700,19 @@ def dedupe_level_overrides(doc):
     return n
 
 
+def user_identity(for_path, doc):
+    """The user's identity for this document's organisation (office-config identity): the directory
+    name Office shows as Author / Last modified by. ("", "") when none is configured."""
+    sys.dont_write_bytecode = True   # never write __pycache__ inside the plugin
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "lib"))
+    try:
+        import officeidentity as oi
+    except ImportError:
+        return "", ""
+    ident, src = oi.resolve(for_path=for_path, doc=doc)
+    return (ident["name"], f"identity ({src})") if ident else ("", "")
+
+
 def set_people(docx: Path, author, title):
     """Author / Last modified by = the author given, or blank: the template's author is not the
     author of the new document (and should not travel with it); new dates and revision. Written in
@@ -848,7 +861,8 @@ def main():
     ap.add_argument("--lang", help="document language, e.g. es-ES (default: front matter 'lang', else the template's): "
                     "body proofing language, default language of the document and of DATE fields")
     ap.add_argument("--update-on-open", action="store_true", help="also ask Word to refresh all fields when the file opens")
-    ap.add_argument("--author", help="Author and Last modified by (default: front matter 'author'; else blank, never the "
+    ap.add_argument("--author", help="Author and Last modified by (default: front matter 'author'; else your identity for "
+                                     "the document's organisation, office-config identity; else blank, never the "
                                      "template's author)")
     ap.add_argument("--h1-title", action="store_true", help="the first H1 is the document title: it leaves the body, "
                     "becomes the title property and '{title}' in --set values; sections are promoted to Heading 1")
@@ -956,10 +970,13 @@ def main():
         report["placeholders"] = replace_text(master, mapping)
         missing = [k for k in mapping if k not in report["placeholders"]]
         if missing: warn("placeholders not found in the template: " + ", ".join(missing))
-        author = a.author
+        author, author_source = a.author, "--author" if a.author else ""
         if not author and fm.get("author"):
             author = ", ".join(map(str, fm["author"])) if isinstance(fm["author"], list) else str(fm["author"])
-        if author: report["author"] = author
+            author_source = "front matter"
+        if not author:
+            author, author_source = user_identity(a.markdown, a.template)
+        if author: report["author"], report["author_source"] = author, author_source
 
         # DATE fields
         when = None

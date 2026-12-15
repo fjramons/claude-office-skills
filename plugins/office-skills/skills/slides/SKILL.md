@@ -141,10 +141,10 @@ common.md §3 (quick path when `STATUS ok`).
    - fonts the master or layouts name that are not installed here are listed (a theme font that
      is installed under another name is not);
    - an entry with a wrong checksum in the template's zip is repaired in the working copy.
-6. **Author.** Author and Last modified by are `--author` or the front matter's `author`; without
-   either they are blank, never the template's people (`template_author_cleared`). Pass the
-   name the user wants in the file (their work identity), and keep personal names off the slides
-   unless they ask.
+6. **Author.** Author and Last modified by are `--author`, the front matter's `author`, or the
+   user's identity for the document's organisation (`office-config identity`: the directory name,
+   never with an e-mail in it); without any they are blank, never the template's people
+   (`template_author_cleared`). Keep personal names off the slides unless they ask.
 7. **Finishing touches md2deck cannot express** (a shape, a colour, a picture style, an animation
    path): open the result with the DeckCraft MCP tools (`open_presentation`, `inspect_slide`,
    `run_command`, `render_slide`), save to the same output with `save_presentation`, then run

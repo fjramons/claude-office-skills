@@ -10,6 +10,12 @@
   office-config setup-done SKILL [LIMITATIONS]   # record first-run setup and accepted limitations
   office-config reset SKILL              # forget setup + accepted limitations for SKILL
   office-config learnings-path           # local inbox for lessons learned while using the skills
+  office-config identity show            # your identities for document authorship (identities.json)
+  office-config identity learn FILE [--email E | --email-from-git DIR] [--name N] [--default]
+                                         # add your organisation identity from a .docx/.pptx you
+                                         # saved with that account (its Last modified by)
+  office-config identity resolve [--domain D] [--for PATH] [--doc FILE]
+                                         # the identity a document gets, as JSON (exit 1: none)
 
 Skill names: office-convert word sheets slides pdf. Messages are short English.
 """
@@ -20,6 +26,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # never write __pycache__ inside the plugin
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import officeconfig as mc  # noqa: E402
+import officeidentity as oi  # noqa: E402
 
 SKILLS = ("office-convert", "word", "sheets", "slides", "pdf")
 
@@ -28,6 +35,45 @@ def skill_key(prefix: str, skill: str) -> str:
     if skill not in SKILLS:
         sys.exit(f"unknown skill: {skill} (expected one of: {', '.join(SKILLS)})")
     return f"{prefix}_{skill.upper().replace('-', '_')}"
+
+
+def identity(args: list[str]) -> int:
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(prog="office-config identity")
+    sub = ap.add_subparsers(dest="op", required=True)
+    sub.add_parser("show")
+    lp = sub.add_parser("learn")
+    lp.add_argument("file")
+    lp.add_argument("--name")
+    lp.add_argument("--email")
+    lp.add_argument("--email-from-git", metavar="DIR")
+    lp.add_argument("--default", action="store_true")
+    rp = sub.add_parser("resolve")
+    rp.add_argument("--domain")
+    rp.add_argument("--for", dest="for_path", metavar="PATH")
+    rp.add_argument("--doc", metavar="FILE")
+    a = ap.parse_args(args)
+    if a.op == "show":
+        print(f"# {oi.identities_file()}")
+        print(json.dumps(oi.load(), ensure_ascii=False, indent=1))
+    elif a.op == "learn":
+        try:
+            ident = oi.learn(a.file, a.name, a.email, a.email_from_git, a.default)
+        except ValueError as e:
+            print(f"identity: {e}", file=sys.stderr)
+            return 1
+        print("OK " + json.dumps(ident, ensure_ascii=False))
+        if not ident["object_id"]:
+            print("note: no directory object id yet; comments and tracked changes will carry the name only. "
+                  "Learn again from a document where you commented with this account.", file=sys.stderr)
+    else:
+        ident, src = oi.resolve(a.domain, a.for_path, a.doc)
+        if not ident:
+            print(json.dumps({"identity": None}))
+            return 1
+        print(json.dumps({"identity": ident, "source": src, "user_id": oi.user_id(ident)}, ensure_ascii=False))
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -60,6 +106,8 @@ def main(argv: list[str]) -> int:
         mc.set_value(skill_key("SETUP_DONE", args[0]), None)
         mc.set_value(skill_key("ACCEPTED_LIMITATIONS", args[0]), None)
         print(f"OK setup reset for {args[0]}")
+    elif cmd == "identity" and args:
+        return identity(args)
     elif cmd == "learnings-path":
         print(mc.config_dir() / "learnings.md")
     else:

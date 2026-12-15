@@ -37,8 +37,15 @@ common.md §3 (quick path when `STATUS ok`). `dump` is auto-approved too: use it
   open (exit 3), **do not touch it**: write `<name>.claude.docx` instead, tell the user which
   app has the file open, and ask them to close it and replace, or compare (common.md §4). Do not
   wait or retry silently.
-- **Author** of comments and tracked changes: `office-config get OFFICE_AUTHOR`; empty →
-  "Claude" (say so, and offer to save their name with `office-config set OFFICE_AUTHOR …`).
+- **Authorship** is automatic: `edit`, `import` and `diff` set Last modified by, the modified date
+  and revision + 1 (Author and creation date stay: they belong to whoever created the file), and
+  sign tracked changes and comments, with the user's identity for the document's organisation
+  (`office-config identity resolve --doc FILE`; the result says `last_modified_by` and
+  `editor_source`). Office looks that exact directory name up ("Jane Doe (ABC1 R)") to show the
+  person's card and e-mail, so a git or personal spelling shows an incomplete author. If the
+  result warns that there is no identity, offer `office-config identity learn <a file they saved
+  with that work account> [--email-from-git <a repository of that organisation>]` instead of
+  guessing a name; `--editor`/`--author` override it, `--no-touch-props` leaves the properties.
 - After writing: `fidelity_check ORIGINAL RESULT` must be `RESULT_OK` (see §5), then report what
   was done in the user's language. For anything visual, render one page and look at it.
 

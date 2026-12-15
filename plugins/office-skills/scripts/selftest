@@ -68,6 +68,30 @@ if sec config; then
   [[ $("$OC" setup-status office-convert) == "done "*"limitations=no-docbuilder" ]] && ok "config.setup-done" || ko "config.setup-done" "$("$OC" setup-status office-convert)"
   "$OC" reset office-convert >/dev/null; [[ $("$OC" setup-status office-convert) == pending ]] && ok "config.reset" || ko "config.reset" ""
   "$OC" setup-status nosuch >/dev/null 2>&1 && ko "config.unknown-skill" "accepted" || ok "config.unknown-skill"
+  # identities: learned from a document saved with a work account (its people carry the e-mail)
+  python3 - "$TMP/saved.docx" <<'PY'
+import sys, zipfile
+core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/'
+        'package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Someone Else (XY9 R)'
+        '</dc:creator><cp:lastModifiedBy>Jane Doe (ABC1 R)</cp:lastModifiedBy></cp:coreProperties>')
+people = ('<w15:people xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:person w15:author="Jane Doe (ABC1 R)">'
+          '<w15:presenceInfo w15:providerId="AD" w15:userId="S::jane.doe@example.com::11111111-2222-3333-4444-555555555555"/>'
+          '</w15:person></w15:people>')
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("docProps/core.xml", core); z.writestr("word/people.xml", people)
+PY
+  out=$("$OC" identity learn "$TMP/saved.docx" 2>/dev/null)
+  [[ $out == OK* && $out == *'"name": "Jane Doe (ABC1 R)"'* && $out == *'"email": "jane.doe@example.com"'* && $out == *'"object_id": "11111111-'* ]] \
+    && ok "config.identity-learn" || ko "config.identity-learn" "$out"
+  [[ $(stat -c %a "$XDG_CONFIG_HOME/claude-office-skills/identities.json" 2>/dev/null || stat -f %Lp "$XDG_CONFIG_HOME/claude-office-skills/identities.json") == 600 ]] \
+    && ok "config.identity-mode-600" || ko "config.identity-mode-600" "not 600"
+  out=$("$OC" identity resolve --domain example.com)
+  printf 'R %s' "$out" | jq_ 'd["identity"]["name"]=="Jane Doe (ABC1 R)" and d["user_id"]=="S::jane.doe@example.com::11111111-2222-3333-4444-555555555555"' \
+    && ok "config.identity-resolve-domain" || ko "config.identity-resolve-domain" "$out"
+  out=$("$OC" identity resolve --doc "$TMP/saved.docx")
+  printf 'R %s' "$out" | jq_ '"people" in d["source"]' && ok "config.identity-resolve-doc-people" || ko "config.identity-resolve-doc-people" "$out"
+  "$OC" identity resolve --for "$TMP" >/dev/null && ko "config.identity-no-match" "matched without a reason" || ok "config.identity-no-match"
+  grep -q "$TMP" "$XDG_CONFIG_HOME/claude-office-skills/identities.json" && ko "config.identity-no-paths" "a folder was stored" || ok "config.identity-no-paths"
 fi
 
 # ------------------------------------------------------------------ permission hook
@@ -571,6 +595,30 @@ json.dump(d, open(sys.argv[1], "w"), ensure_ascii=False)
 PY2
     out=$("${OPS[@]}" import "$TPL" "$W/t.json" -o "$W/tpl-es.docx" 2>/dev/null)
     printf '%s' "$out" | jq_ 'd.get("toc_and_ref_entries_updated", 0) >= 1' && ok "word.translate-toc-entries" || ko "word.translate-toc-entries" "$out"
+    # authorship: the editor's identity becomes Last modified by (revision + 1, Author kept) and signs
+    # the tracked changes and comments; people.xml links them to the directory
+    IDF="$W/identities.json"
+    printf '%s' '[{"domain":"example.com","name":"Jane Doe (ABC1 R)","email":"jane.doe@example.com","provider":"AD","object_id":"11111111-2222-3333-4444-555555555555","tenant":"","default":true}]' > "$IDF"
+    out=$(OFFICE_SKILLS_IDENTITIES="$IDF" "${OPS[@]}" edit "$W/bold.docx" "$W/e.json" -o "$W/bold-id.docx" --track 2>/dev/null)
+    python3 - "$W/bold.docx" "$W/bold-id.docx" <<'PY2' && printf '%s' "$out" | jq_ 'd["last_modified_by"]=="Jane Doe (ABC1 R)"' \
+      && ok "word.edit-sets-last-editor" || ko "word.edit-sets-last-editor" "$(printf '%s' "$out" | tail -1 | head -c 300)"
+import re, sys, zipfile
+a, b = (zipfile.ZipFile(p) for p in sys.argv[1:3])
+ca, cb = a.read("docProps/core.xml").decode(), b.read("docProps/core.xml").decode()
+tag = lambda c, t: (re.search(rf"<{t}[^>]*>([^<]*)</{t}>", c) or [None, ""])[1]
+doc, com = b.read("word/document.xml").decode(), b.read("word/comments.xml").decode()
+people = b.read("word/people.xml").decode()
+rels, ct = b.read("word/_rels/document.xml.rels").decode(), b.read("[Content_Types].xml").decode()
+sys.exit(0 if tag(cb, "cp:lastModifiedBy") == "Jane Doe (ABC1 R)" and tag(cb, "dc:creator") == tag(ca, "dc:creator")
+         and int(tag(cb, "cp:revision") or 0) == int(tag(ca, "cp:revision") or 0) + 1
+         and tag(cb, "dcterms:created") == tag(ca, "dcterms:created") and tag(cb, "dcterms:modified") != tag(ca, "dcterms:modified")
+         and 'w:author="Jane Doe (ABC1 R)"' in doc and 'w:initials="JD"' in com
+         and 'w15:userId="S::jane.doe@example.com::11111111-2222-3333-4444-555555555555"' in people
+         and "relationships/people" in rels and "/word/people.xml" in ct else 1)
+PY2
+    out=$(OFFICE_SKILLS_IDENTITIES="$IDF" "${OPS[@]}" edit "$W/bold.docx" "$W/e.json" -o "$W/bold-np.docx" --no-touch-props 2>/dev/null)
+    [[ $(unzip -p "$W/bold.docx" docProps/core.xml) == "$(unzip -p "$W/bold-np.docx" docProps/core.xml)" ]] \
+      && ok "word.no-touch-props" || ko "word.no-touch-props" "core.xml changed"
   else sk "word.*" "uv not installed"; fi
 fi
 

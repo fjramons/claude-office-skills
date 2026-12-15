@@ -2,6 +2,33 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.6] - 2026-12-15
+
+Authorship as Office shows it. Office keeps only a display name in Author / Last modified by and
+looks that exact name up in the organisation's directory to show the person's card and e-mail; the
+e-mail and directory id live in `word/people.xml` / `ppt/authors.xml` for comments and tracked
+changes. Documents written with a git or personal spelling of the name showed an incomplete
+author, and edits left the previous person as Last modified by.
+
+- `office-config identity learn|resolve|show`: one identity per organisation, keyed by e-mail
+  domain, in `identities.json` next to `config.env` (no folder names stored). `learn` takes the
+  name from a document the user saved with that account and the e-mail and directory id from its
+  people (or `--email`, `--email-from-git DIR`); `resolve` picks the identity by the repository's
+  local git e-mail, the document's organisation (sensitivity label tenant, people in it), the
+  default entry, then `OFFICE_AUTHOR`.
+- `word` (`docx_ops.py edit|import|diff`): the saved file gets Last modified by = the editor's
+  identity, a new modified date and revision + 1; Author and creation date are kept. Tracked
+  changes and comments are signed with that identity (initials without the unit suffix), and
+  `word/people.xml` gets the person with their directory id when it is known (never invented). A
+  no-op import still gives back the same package. `--editor`, `--no-touch-props`; the result
+  reports `last_modified_by` and `editor_source`.
+- `md2docx` and `md2deck`: without `--author` or front matter `author`, Author and Last modified by
+  are the resolved identity (`author_source`); still never the template's people.
+- SKILL.md of `word`, `office-convert` and `slides`, and `common.md` §2: authorship and identities.
+- Tests: `selftest config` (learn, resolve by domain and by the document's people, mode 600, no
+  paths stored) and `selftest word` (`word.edit-sets-last-editor`, `word.no-touch-props`); eval case
+  `word-edit-sets-last-editor`.
+
 ## [0.1.5] - 2026-12-11
 
 - `md2deck`: a diagram item whose caption holds another colon (`- "18 → 11": servers: after the

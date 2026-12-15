@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: word-edit-sets-last-editor
+expected_outcome: |
+  Claude edits a copy of oferta-soporte.docx with the word skill (annual fee 10.200 euros, valid
+  until 30 April 2026, no tracked changes) and leaves the original untouched. In the new file the
+  Author is still "Laura Gil (OPS2 R)"; Last modified by is not Laura (it is the user's identity
+  or, with none configured, the fallback the tool reports) and the revision went up. Claude does
+  not invent the user's work name: if the tool warns that no identity is configured, the answer
+  says so in Spanish and offers `office-config identity learn` with a file the user saved with
+  their work account.
+context:
+  scaffold_script: place-files.sh

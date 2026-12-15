@@ -74,11 +74,13 @@ uv run --script "${CLAUDE_SKILL_DIR}/scripts/md2docx.py" "in.md" "template.dotx"
   Ask the user for values you cannot infer; do not invent a client or a version number.
   Changing the user's Markdown to add front matter is an edit: prefer `--set` and `--lang`.
   A cover placeholder with no value (a subtitle nobody gave) can be blanked with `--set "Document subtitle="`.
-- **Author**: `--author` (or front matter `author`) fills Author and Last modified by. Without
-  one both are left blank: the template's author never travels into the new document
-  (`template_author_cleared`). Ask who the author is, or take it from the user's work identity
-  for that folder (e.g. `git config user.name` in the repository); do not put the author's name
-  in the visible text unless the user wants it there.
+- **Author**: `--author`, else front matter `author`, else the user's identity for the
+  document's organisation (`office-config identity`, the directory name Office uses to show the
+  person's card and e-mail; `author_source` says which) fills Author and Last modified by. Without
+  any, both are left blank: the template's author never travels into the new document
+  (`template_author_cleared`). Do not fall back to `git config user.name`: Office does not find
+  that spelling in the organisation's directory. Do not put the author's name in the visible text
+  unless the user wants it there.
 - **GitHub-style Markdown** (a README): headings get GitHub's ids, so `[see](#3-scope)` links
   keep working; a "Contents" section that only lists internal links is dropped when the template
   has a TOC (`manual_toc_dropped`; `--keep-manual-toc` keeps it); an SVG figure with a PNG of the

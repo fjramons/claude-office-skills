@@ -21,6 +21,13 @@
                                           heading get its new text; the option also makes Word
                                           refresh fields (page numbers) on open
 
+Authorship: the saved file gets Last modified by = the editor, a new modified date and revision + 1
+(the Author and creation date stay). The editor, and the author of tracked changes and comments,
+is the user's identity for the document's organisation (`office-config identity resolve`), else
+git user.name, else "Claude" for changes only; --author / --editor override it, --no-touch-props
+leaves the properties alone. When tracked changes or comments are added and the identity has an
+e-mail and directory id, word/people.xml gets the person (Word then shows their card).
+
 Only the XML parts that change are rewritten; everything else in the package (images, fields,
 content controls, custom XML, signatures' parts…) is copied byte for byte. Field codes and field
 results (TOC, DATE, PAGE…) and deleted text are never touched. Output: a last line
@@ -52,6 +59,20 @@ CT = "http://schemas.openxmlformats.org/package/2006/content-types"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
 COMMENTS_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
 COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+PEOPLE_TYPE = "http://schemas.microsoft.com/office/2011/relationships/people"
+PEOPLE_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml"
+
+sys.dont_write_bytecode = True   # never write __pycache__ inside the plugin
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "lib"))
+try:
+    import officeidentity as oi
+except ImportError:   # the skill copied without the plugin's lib: no identity, plain behaviour
+    oi = None
+
+# who saves: set by main(). PERSON: add them to word/people.xml
+EDITOR = {"name": "", "user_id": "", "source": "", "touch": True, "warning": ""}
+PERSON = {"needed": False}
 
 
 def q(tag):
@@ -66,6 +87,10 @@ PART_RX = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)\.
 
 
 def done(ok, **kw):
+    if EDITOR["name"] and "output" in kw:
+        kw["last_modified_by"] = None if not EDITOR["touch"] else EDITOR["name"]
+        kw["editor_source"] = EDITOR["source"]
+        kw["people_xml"] = bool(PERSON["needed"])
     print(("RESULT_OK " if ok else "RESULT_ERROR ") + json.dumps(kw, ensure_ascii=False))
     sys.exit(0 if ok else 1)
 
@@ -116,9 +141,60 @@ def update_on_open(src, changed):
     return True
 
 
+def _person_parts(z, changed, extra_files):
+    """Add the editor to word/people.xml (and its relationship and content type) when they
+    authored tracked changes or comments, so that Word links them to the directory."""
+    name, uid = EDITOR["name"], EDITOR["user_id"]
+    def part(n):
+        if n in changed:
+            v = changed[n]
+            return etree.fromstring(v) if isinstance(v, bytes) else v
+        if n in extra_files:
+            return extra_files[n]
+        return etree.fromstring(z.read(n)) if n in z.namelist() else None
+    people = part("word/people.xml")
+    if people is None:
+        people = etree.Element(f"{{{W15}}}people", nsmap={"w15": W15})
+        rels, ct = part("word/_rels/document.xml.rels"), part("[Content_Types].xml")
+        ids = {r.get("Id") for r in rels}
+        rel = etree.SubElement(rels, f"{{{PKG}}}Relationship")
+        rel.set("Id", next(f"rIdP{k}" for k in range(1, 999) if f"rIdP{k}" not in ids))
+        rel.set("Type", PEOPLE_TYPE); rel.set("Target", "people.xml")
+        ov = etree.SubElement(ct, f"{{{CT}}}Override")
+        ov.set("PartName", "/word/people.xml"); ov.set("ContentType", PEOPLE_CT)
+        changed["word/_rels/document.xml.rels"] = rels; changed["[Content_Types].xml"] = ct
+        extra_files["word/people.xml"] = people
+    else:
+        changed["word/people.xml"] = people
+    old = next((pp for pp in people.iter(f"{{{W15}}}person") if pp.get(f"{{{W15}}}author") == name), None)
+    if old is not None and (old.find(f"{{{W15}}}presenceInfo") is not None or not uid):
+        return
+    if old is not None:
+        people.remove(old)
+    pe = etree.SubElement(people, f"{{{W15}}}person"); pe.set(f"{{{W15}}}author", name)
+    if uid:
+        pi = etree.SubElement(pe, f"{{{W15}}}presenceInfo")
+        pi.set(f"{{{W15}}}providerId", "AD"); pi.set(f"{{{W15}}}userId", uid)
+
+
 def save(src, dst, changed: dict, extra_files: dict | None = None):
-    """Copy the package, replacing only the parts in `changed` (name -> element or bytes)."""
-    extra_files = extra_files or {}
+    """Copy the package, replacing only the parts in `changed` (name -> element or bytes), with
+    the editor's authorship (see the module docstring)."""
+    extra_files = dict(extra_files or {})
+    changed = dict(changed)
+    ser = lambda v: v if isinstance(v, bytes) else etree.tostring(v, xml_declaration=True, encoding="UTF-8", standalone=True)
+    with zipfile.ZipFile(src) as z:
+        # an import or edit that changes nothing gives back the same package: nobody edited it
+        edited = bool(extra_files) or any(n not in z.namelist() or ser(v) != z.read(n) for n, v in changed.items())
+        if not edited:
+            PERSON["needed"] = False; EDITOR["touch"] = False
+        if EDITOR["touch"] and EDITOR["warning"]:
+            print(EDITOR["warning"], file=sys.stderr)
+        if EDITOR["touch"] and EDITOR["name"] and oi and "docProps/core.xml" in z.namelist():
+            changed["docProps/core.xml"] = oi.set_last_modified(
+                z.read("docProps/core.xml"), EDITOR["name"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if PERSON["needed"] and EDITOR["name"]:
+            _person_parts(z, changed, extra_files)
     tmp = Path(dst).with_name(Path(dst).name + ".part")
     with zipfile.ZipFile(src) as zi, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zo:
         for it in zi.infolist():
@@ -493,7 +569,8 @@ def comments_part(parts, ctx):
     created = root is None
     if created:
         root = etree.Element(q("comments"), nsmap={"w": W, "r": R})
-    initials = "".join(w[0] for w in ctx["author"].split()[:3]).upper() or "C"
+    # a directory name's unit suffix ("Jane Doe (ABC1 R)") is not part of the initials
+    initials = "".join(w[0] for w in re.sub(r"\s*\(.*?\)", "", ctx["author"]).split()[:3]).upper() or "C"
     for cid, text in ctx["new_comments"]:
         c = etree.SubElement(root, q("comment"))
         c.set(q("id"), cid); c.set(q("author"), ctx["author"]); c.set(q("date"), ctx["date"]); c.set(q("initials"), initials)
@@ -577,6 +654,7 @@ def cmd_edit(path, edits_path, out, track, author, date, refresh=False):
     to_save = {k: parts[k] for k in changed}
     if refresh:
         update_on_open(path, to_save)
+    PERSON["needed"] = ctx["author"] == EDITOR["name"] and (track or bool(ctx["new_comments"]))
     save(path, out, to_save, extra)
     bad = [r for r in report if r["status"] != "applied"]
     print(json.dumps(report, ensure_ascii=False, indent=1), file=sys.stderr)
@@ -1158,6 +1236,7 @@ def cmd_diff(old, new, out, author, date):
             tb = " ".join(view_words(pn[n], "accept")) if n in pn else None
             if ta != tb:
                 hf[n] = {"old": (ta or "")[:120], "new": (tb or "")[:120]}
+    PERSON["needed"] = author == EDITOR["name"] and ctx["changed_paras"] + ctx["inserted_blocks"] + ctx["deleted_blocks"] > 0
     save(new, out, {"word/document.xml": dn})
     ok = got_accept == want_new and got_reject == want_old
     done(ok, output=str(out), author=author, changed_paragraphs=ctx["changed_paras"],
@@ -1168,24 +1247,47 @@ def cmd_diff(old, new, out, author, date):
          note="body text and tables compared; formatting-only changes, headers/footers, notes and comments are not marked")
 
 
+def set_editor(doc, editor=None, no_touch=False):
+    EDITOR["touch"] = not no_touch
+    ident, src = oi.resolve(for_path=doc, doc=doc) if oi else (None, None)
+    if editor:
+        EDITOR.update(name=editor, source="--editor",
+                      user_id=oi.user_id(ident) if ident and ident.get("name") == editor else "")
+    elif ident:
+        EDITOR.update(name=ident["name"], user_id=oi.user_id(ident), source=src)
+    else:
+        name = oi.git_global_name() if oi else ""
+        EDITOR.update(name=name, source="git user.name" if name else "")
+        EDITOR["warning"] = ("WARNING: no identity for this document's organisation (office-config identity learn): "
+                             + (f"Last modified by = git user.name {name!r}, which the organisation's directory may not know"
+                                if name else "Last modified by left as it was"))
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("dump"); d.add_argument("file"); d.add_argument("--json", action="store_true")
     e = sub.add_parser("edit"); e.add_argument("file"); e.add_argument("edits"); e.add_argument("-o", "--output", required=True)
-    e.add_argument("--track", action="store_true"); e.add_argument("--author", default="Claude")
+    e.add_argument("--track", action="store_true"); e.add_argument("--author")
     e.add_argument("--date", default=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     e.add_argument("--update-fields-on-open", action="store_true")
     x = sub.add_parser("export"); x.add_argument("file"); x.add_argument("-o", "--output", required=True)
     i = sub.add_parser("import"); i.add_argument("file"); i.add_argument("segments"); i.add_argument("-o", "--output", required=True)
     i.add_argument("--update-fields-on-open", action="store_true")
     f = sub.add_parser("diff"); f.add_argument("file", metavar="OLD"); f.add_argument("new", metavar="NEW")
-    f.add_argument("-o", "--output", required=True); f.add_argument("--author", default="Claude")
+    f.add_argument("-o", "--output", required=True); f.add_argument("--author")
     f.add_argument("--date", default=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    for sp in (e, i, f):
+        sp.add_argument("--editor", help="Last modified by (default: your identity for the document)")
+        sp.add_argument("--no-touch-props", action="store_true", help="leave Last modified by, date and revision")
     a = ap.parse_args(argv)
     if not zipfile.is_zipfile(a.file):
         done(False, error="not a .docx (zip) file", file=a.file)
+    if a.cmd in ("edit", "import", "diff"):
+        set_editor(a.new if a.cmd == "diff" else a.file, a.editor, a.no_touch_props)
+        if a.cmd != "import" and not a.author:
+            a.author = EDITOR["name"] or "Claude"
     if a.cmd == "dump":
         cmd_dump(a.file, a.json)
     elif a.cmd == "edit":

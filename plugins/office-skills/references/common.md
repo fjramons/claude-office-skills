@@ -29,13 +29,23 @@ the plugin.
 | `OFFICE_WORK_DIR` | Scratch folder the sandboxed apps can see (renders, tests) | `~/.local/share/claude-office-skills/work` |
 | `OFFICE_KEEP_DIR` | Where to keep results when the session has no project folder | *(ask the user)* |
 | `OFFICE_MCP_READ_ROOTS` / `OFFICE_MCP_WRITE_ROOTS` | Extra folders (`:`-separated) the ArtCraft MCP servers may read / write, on top of the project folder | *(empty)* |
-| `OFFICE_AUTHOR` | Author name for comments and tracked changes (word skill, WordCraft) | *(empty = "Claude")* |
+| `OFFICE_AUTHOR` | Plain author name, used only when no identity matches (below) | *(empty = "Claude" for changes)* |
 | `OFFICE_TEMPLATE_DOCX`, `OFFICE_TEMPLATE_PPTX` | The user's corporate templates | *(empty)* |
 | `OFFICE_DOCBUILDER_CHANNEL`, `OFFICE_DOCBUILDER_DIR`, `OFFICE_BIN_DIR`, `OFFICE_UPDATE_CHECK_DAYS` | ONLYOFFICE Document Builder install (see office-convert) | `free`, `~/.local/opt/onlyoffice-documentbuilder`, `~/.local/bin`, `30` |
 | `ACCEPTED_LIMITATIONS_<SKILL>` | Comma list the user approved, e.g. `no-onlyoffice,no-live` | *(empty)* |
 | `SETUP_DONE_<SKILL>` | Date the first-run setup finished | *(empty = first run)* |
 
 `<SKILL>` is the skill name in capitals with `-` → `_` (`OFFICE_CONVERT`, `WORD`, …).
+
+**Identities for authorship** live next to it, in `identities.json`: one per organisation, keyed by
+e-mail domain (name as the organisation's directory shows it, e-mail, directory object id, tenant).
+Office keeps only the name in Author / Last modified by and looks it up in the directory; the
+e-mail and id go in `word/people.xml` / `ppt/authors.xml` for comments and tracked changes. Add one
+with `office-config identity learn FILE` from a document the user saved with that account
+(`--email-from-git DIR` takes the e-mail from a repository of that organisation); `identity
+resolve [--domain D] [--for PATH] [--doc FILE]` says which one a document gets: the domain of
+the repository's local git e-mail, else the document's organisation (sensitivity label, people
+in it), else the default entry, else `OFFICE_AUTHOR`. No folder names are stored.
 
 Folder conventions:
 

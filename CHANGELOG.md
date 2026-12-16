@@ -2,6 +2,25 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.7] - 2026-12-16
+
+Lessons from validating 0.1.6 and running its evals.
+
+- `word` SKILL.md: write the edits JSON (and the translated segments) with the Write tool, in a
+  file of its own, not with a heredoc or `>` in the command that runs `docx_ops.py`: quotes and
+  accents break inside long shell lines, and permission rules or hooks may refuse a command that
+  writes a file and names the plugin's scripts (seen in the 0.1.6 first-run check). The example
+  `edit` command no longer passes `--author "<author>"`: authorship is automatic since 0.1.6.
+- CONTRIBUTING: why evals fail in the `claude plugin eval` sandbox. Each run lives under
+  `$TMPDIR` and may write only to its own `home/` and `tmp/`, but the rules also deny writes to the
+  whole of `/tmp`, so with the default `TMPDIR` Bash cannot write anywhere (the Write tool can).
+  Running the evals with `TMPDIR` under the home folder fixes it (checked with a one-case probe);
+  no network and no user apps remain. The eval command now sets `TMPDIR`.
+- CONTRIBUTING: the LLM graders see an abridged trace (messages elided), so a grader must not
+  require seeing a given tool call.
+- Tests: grader `08-the-edits-json-is-written-with-write` in `word-review-contract-tracked`
+  (fails only if the trace shows the JSON written from Bash).
+
 ## [0.1.6] - 2026-12-15
 
 Authorship as Office shows it. Office keeps only a display name in Author / Last modified by and

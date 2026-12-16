@@ -69,7 +69,10 @@ seen in one file: ask for the previous version and compare (§4).
 ## 2. Review and correct (tracked changes, comments)
 
 1. `dump` the document and read it whole.
-2. Write the edits as JSON (a list; one object per change):
+2. Write the edits as JSON (a list; one object per change) **with the Write tool**, in a file of
+   its own, not with a heredoc or `>` in the command that runs `docx_ops.py`: quotes and accents
+   break easily inside a long shell line, and permission rules or hooks may refuse a command that
+   both writes a file and names the plugin's scripts.
 
    ```json
    [{"find": "will deliver the draft report before", "replace": "will deliver the final report before"},
@@ -89,7 +92,7 @@ seen in one file: ask for the previous version and compare (§4).
 
    ```bash
    uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/docx_ops.py" edit "doc.docx" edits.json \
-     -o "doc (reviewed).docx" --track --author "<author>"
+     -o "doc (reviewed).docx" --track
    ```
 
 4. Read the report: `RESULT_ERROR` with `problems` means some edits were not applied (the file is
@@ -111,7 +114,8 @@ occurrence was changed and nothing else was.
 1. Export the text: `docx_ops.py export "doc.docx" -o seg.json`. Each segment is the text of a
    group of runs; `[[n]]…[[/n]]` marks text with a different format (bold, italics, a link's
    style) from the rest of the segment.
-2. Write a copy of `seg.json` with every `text` translated (keep `id`s). Keep each `[[n]]…[[/n]]`
+2. Write a copy of `seg.json` with every `text` translated (keep `id`s), with the Write tool (as
+   the edits in §2). Keep each `[[n]]…[[/n]]`
    pair around the words that carry that format in the translation (the pair may move:
    "the [[1]]final report[[/1]]" → "le [[1]]rapport final[[/1]]"); keep tabs (`\t`) and line breaks
    (`\n`); leave names, codes, references and figures as they are; adapt number and date

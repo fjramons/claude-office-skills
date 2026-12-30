@@ -4,6 +4,7 @@
  {"query": "un compañero abrió propuesta.docx en LibreOffice y lo volvió a guardar, ¿se ha perdido algo respecto al original que tengo en original/propuesta.docx?", "expect": "office-convert"},
  {"query": "pásame el README.md a un docx rapidito, sin plantilla ni nada, es para mandárselo a un cliente que no usa markdown", "expect": "office-convert"},
  {"query": "convert notas-reunion.odt to docx please, my manager only has Word", "expect": "office-convert"},
+ {"query": "Marta me ha devuelto informe-boreal.docx con sus cambios marcados; propón un apartado nuevo de riesgos después de costes, también marcado", "expect": "word"},
  {"query": "revisa el contrato-servicios.docx que me ha mandado el cliente y propón los cambios con control de cambios para que vea qué he tocado", "expect": "word"},
  {"query": "I have two versions of the SOW, sow-v3.docx and sow-v4.docx — show me what changed between them as tracked changes", "expect": "word"},
  {"query": "traduce manual-usuario.docx al inglés sin estropear el formato, que tiene tablas y estilos de la empresa", "expect": "word"},

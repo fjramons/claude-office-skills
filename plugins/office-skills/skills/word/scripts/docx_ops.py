@@ -8,7 +8,7 @@
   dump FILE [--json]                      paragraphs (body, headers, footers, notes) with style and
                                           text, tracked changes and comments
   edit FILE EDITS.json -o OUT [--track] [--author NAME] [--date ISO]
-                                          find/replace and comments; with --track the changes are
+                                          find/replace, new paragraphs and comments; with --track they are
                                           tracked (w:ins / w:del) so the user can accept or reject them
   export FILE -o SEGMENTS.json            text to translate or rewrite, one segment per run of text
                                           with the same parent; [[n]]…[[/n]] marks formatting
@@ -38,6 +38,11 @@ EDITS.json is a list of objects:
   {"find": "text", "replace": "…", "occurrence": 2}  the 2nd occurrence ("all" for every one)
   {"find": "text", "comment": "why"}                 comment anchored on the text
   {"find": "text", "replace": "…", "comment": "…"}   both (the comment explains the change)
+  {"after": "text", "paragraphs": [{"text": "…", "style": "heading 5"}, {"text": "…", "like": "text"}]}
+                                                     new paragraphs after the one that contains "after";
+                                                     each takes a style of the document, or the style,
+                                                     numbering and letter format of the paragraph that
+                                                     contains "like" ("occurrence" and "comment" work too)
 A match never crosses paragraphs. "find" is literal text as `dump` shows it; give enough context
 to make it unique. Only the words that differ between "find" and "replace" are changed (the rest
 keeps its format and is not marked); "whole": true replaces the whole match.
@@ -564,6 +569,150 @@ def insert_at(p, runs, pos, text, edit, ctx):
     return True
 
 
+# ---------------------------------------------------------------- edit: new paragraphs
+
+class Refuse(Exception):
+    def __init__(self, status, **kw):
+        super().__init__(status)
+        self.info = {"status": status, **kw}
+
+
+MARKS = {q("ins"), q("del"), q("moveFrom"), q("moveTo"), q("rPrChange")}
+
+
+def find_paragraphs(names, parts, needle):
+    """[(part, paragraph, field depth at its end)] whose current text contains `needle`."""
+    hits = []
+    for part in part_order(names):
+        fs = FieldState()
+        for p in paragraphs(parts[part]):
+            if needle in "".join(run_text(r) for r in text_runs(p, fs)):
+                hits.append((part, p, fs.depth))
+    return hits
+
+
+def model_format(p):
+    """(pPr, rPr) to write another paragraph like `p`, without its section break or the tracked
+    changes it carries: those belong to whoever made them."""
+    ppr = copy.deepcopy(p.find(q("pPr"))) if p.find(q("pPr")) is not None else etree.Element(q("pPr"))
+    for x in [x for x in ppr if x.tag in (q("sectPr"), q("pPrChange"))]:
+        ppr.remove(x)
+    for holder in (ppr.find(q("rPr")), ppr.find(q("numPr"))):
+        for x in [x for x in (holder if holder is not None else []) if x.tag in MARKS | {q("numberingChange")}]:
+            holder.remove(x)
+    # the letter format of most of its text, not that of a bold label or a link
+    weight, best = {}, {}
+    for r in text_runs(p, FieldState()):
+        if any(a.tag == q("hyperlink") for a in r.iterancestors()):
+            continue
+        rpr = copy.deepcopy(r.find(q("rPr"))) if r.find(q("rPr")) is not None else etree.Element(q("rPr"))
+        for x in [x for x in rpr if x.tag in MARKS]:
+            rpr.remove(x)
+        key = etree.tostring(rpr)
+        weight[key] = weight.get(key, 0) + len(run_text(r)); best[key] = rpr
+    rpr = best[max(weight, key=weight.get)] if weight else None
+    return ppr, rpr if rpr is not None and len(rpr) else None
+
+
+def new_paragraph(spec, names, parts):
+    if not isinstance(spec, dict) or not str(spec.get("text", "")).strip() or ("style" in spec) == ("like" in spec):
+        raise Refuse("invalid", hint='each paragraph needs "text" and either "style" or "like"')
+    rpr = None
+    if "like" in spec:
+        models = [p for _, p, _ in find_paragraphs(names, parts, spec["like"])]
+        if not models:
+            raise Refuse("like_not_found", like=spec["like"])
+        formats = {etree.tostring(f) for f in (model_format(m)[0] for m in models)}
+        if len(formats) > 1:
+            raise Refuse("like_ambiguous", like=spec["like"], matches=len(models), hint="give a longer text")
+        ppr, rpr = model_format(models[0])
+    else:
+        squash = lambda t: re.sub(r"[\s_-]", "", t or "").lower()
+        known = {}
+        st = parts.get("word/styles.xml")
+        for x in (st.findall(q("style")) if st is not None else []):
+            if x.get(q("type")) == "paragraph":
+                n = x.find(q("name"))
+                known[x.get(q("styleId"))] = n.get(q("val")) if n is not None else x.get(q("styleId"))
+        sid = next((k for k, v in known.items() if squash(spec["style"]) in (squash(k), squash(v))), None)
+        if sid is None:
+            raise Refuse("style_not_found", style=spec["style"], styles_in_document=sorted(known.values())[:60])
+        ppr = etree.Element(q("pPr")); etree.SubElement(ppr, q("pStyle")).set(q("val"), sid)
+    p = etree.Element(q("p"))
+    if len(ppr):
+        p.append(ppr)
+    r = etree.SubElement(p, q("r"))
+    if rpr is not None:
+        r.append(rpr)
+    for piece in re.split(r"(\t|\n)", spec["text"]):
+        if piece in ("\t", "\n"):
+            etree.SubElement(r, q("tab" if piece == "\t" else "br"))
+        elif piece:
+            t = etree.SubElement(r, q("t")); t.text = piece; t.set(f"{{{XML_NS}}}space", "preserve")
+    return p
+
+
+def insert_after(ed, names, parts, ctx):
+    """Insert ed["paragraphs"] after the paragraph that contains ed["after"]; returns its part."""
+    needle, specs = ed.get("after"), ed.get("paragraphs")
+    if not needle or not isinstance(specs, list) or not specs:
+        raise Refuse("invalid", hint='needs "after" and a list of "paragraphs"')
+    hits, occ = find_paragraphs(names, parts, needle), ed.get("occurrence")
+    if not hits:
+        raise Refuse("not_found", hint="use the text of a paragraph as dump shows it; field results (TOC, dates) do not count")
+    if occ is None and len(hits) > 1:
+        raise Refuse("ambiguous", matches=len(hits), hint='add "occurrence": N, or a longer text')
+    if occ is not None and not (type(occ) is int and 0 < occ <= len(hits)):
+        raise Refuse("occurrence_out_of_range", matches=len(hits))
+    part, anchor, depth = hits[(occ or 1) - 1]
+    ppr = anchor.find(q("pPr"))
+    if depth:
+        raise Refuse("in_field_or_deleted", hint="that paragraph is inside a field such as the TOC")
+    if ppr is not None and ppr.find(q("sectPr")) is not None:
+        raise Refuse("section_break", hint="that paragraph ends a section: anchor on the one before it")
+    marks = {c.tag for c in ppr.find(q("rPr"))} if ppr is not None and ppr.find(q("rPr")) is not None else set()
+    if marks & {q("del"), q("moveFrom")}:
+        raise Refuse("in_field_or_deleted", hint="someone proposes deleting the end of that paragraph: use another anchor")
+    news = [new_paragraph(x, names, parts) for x in specs]     # all of them, before touching anything
+    place = anchor
+    if anchor.getparent().tag == q("sdtContent") and anchor.getnext() is None:
+        place = anchor.getparent().getparent()                 # after the content control, not inside it
+    after = place.getnext()
+    while after is not None and after.tag in (q("bookmarkStart"), q("bookmarkEnd"), q("proofErr"), q("permStart"), q("permEnd"),
+                                              q("commentRangeStart"), q("commentRangeEnd")):
+        after = after.getnext()
+    old = model_format(anchor)[0]
+    for n in reversed(news):
+        place.addnext(n)
+    if ed.get("comment"):       # before tracking: its mark must go too if the paragraph is rejected
+        cid, first = ctx["ids"].next(), news[0]
+        s_, e_, ref = etree.Element(q("commentRangeStart")), etree.Element(q("commentRangeEnd")), etree.Element(q("r"))
+        s_.set(q("id"), cid); e_.set(q("id"), cid); etree.SubElement(ref, q("commentReference")).set(q("id"), cid)
+        body = [c for c in first if c.tag != q("pPr")]
+        body[0].addprevious(s_); body[-1].addnext(e_); e_.addnext(ref)
+        ctx["new_comments"].append((cid, ed["comment"]))
+    if ctx["track"]:
+        for n in news:
+            _wrap_runs(n, "ins", ctx)
+        if (after is not None and after.tag == q("p")) or place is not anchor:
+            for n in news:
+                _mark_para(n, "ins", ctx)
+        else:
+            # Last paragraph of a cell, of the document or before a table: its mark cannot be removed, so
+            # rejecting would leave an empty paragraph. As Word does, the inserted mark is the anchor's, and
+            # the last new paragraph remembers the anchor's format to give it back.
+            for n in [anchor, *news[:-1]]:
+                if n is not anchor or q("ins") not in marks:
+                    _mark_para(n, "ins", ctx)
+            lp = news[-1].find(q("pPr"))
+            if lp is None:
+                lp = etree.Element(q("pPr")); news[-1].insert(0, lp)
+            if old.find(q("rPr")) is not None:
+                old.remove(old.find(q("rPr")))
+            change = _rev("pPrChange", ctx); change.append(old); lp.append(change)
+    return part
+
+
 def comments_part(parts, ctx):
     root = parts.get("word/comments.xml")
     created = root is None
@@ -595,6 +744,13 @@ def cmd_edit(path, edits_path, out, track, author, date, refresh=False):
     ctx = {"track": track, "author": author, "date": date, "ids": Ids(parts), "new_comments": []}
     changed, report = set(), []
     for n, ed in enumerate(edits):
+        if "after" in ed:
+            try:
+                changed.add(insert_after(ed, names, parts, ctx))
+                report.append({"edit": n, "after": ed["after"], "status": "applied", "count": 1, "paragraphs": len(ed["paragraphs"])})
+            except Refuse as e:
+                report.append({"edit": n, "after": ed["after"], **e.info})
+            continue
         needle = ed.get("find", "")
         if not needle or not ({"replace", "comment"} & set(ed)):
             report.append({"edit": n, "status": "invalid"}); continue
@@ -658,7 +814,9 @@ def cmd_edit(path, edits_path, out, track, author, date, refresh=False):
     save(path, out, to_save, extra)
     bad = [r for r in report if r["status"] != "applied"]
     print(json.dumps(report, ensure_ascii=False, indent=1), file=sys.stderr)
+    added = sum(r.get("paragraphs", 0) for r in report)
     done(not bad, output=str(out), applied=sum(r.get("count", 0) for r in report), tracked=track,
+         **({"paragraphs_inserted": added} if added else {}),
          comments_added=len(ctx["new_comments"]), problems=bad)
 
 

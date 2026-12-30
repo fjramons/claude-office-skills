@@ -234,7 +234,32 @@ def last_editor(dest):
     d.save(dest / "oferta-soporte.docx")
 
 
-CASES = {"word-edit-sets-last-editor": last_editor, "word-review-contract-tracked": contract, "word-colleague-changes": colleague,
+def insertion(dest):
+    """A project report with bullets that a colleague already changed with tracked changes."""
+    d = Document()
+    d.sections[0].header.paragraphs[0].text = "Proyecto Boreal - Informe de estado"
+    page_footer(d)
+    d.add_heading("Informe de estado del proyecto Boreal", 0)
+    d.add_heading("Alcance", 1)
+    d.add_paragraph("El proyecto renueva la red de tres sedes antes del verano.")
+    for t in ("Sustituir los conmutadores de Madrid.", "Ampliar la cobertura wifi de Valencia.", "Documentar la red de Bilbao."):
+        d.add_paragraph(t, style="List Bullet")
+    d.add_heading("Costes", 1)
+    d.add_paragraph("El presupuesto aprobado es de 18.000 euros.")
+    d.add_heading("Próximos pasos", 1)
+    d.add_paragraph("La siguiente reunión de seguimiento será el 20 de abril de 2026.")
+    tmp, e = dest / ".base.docx", dest / ".e.json"
+    finish(d, tmp)
+    e.write_text(json.dumps([
+        {"find": "la red de tres sedes", "replace": "la red de cuatro sedes"},
+        {"find": "es de 18.000 euros", "replace": "es de 21.500 euros"},
+        {"find": "el 20 de abril de 2026", "comment": "¿Podemos adelantarla una semana?"},
+    ], ensure_ascii=False), encoding="utf-8")
+    ops("edit", str(tmp), str(e), "-o", str(dest / "informe-boreal.docx"), "--track", "--author", "Marta López", "--date", "2026-01-12T09:30:00Z")
+    tmp.unlink(); e.unlink()
+
+
+CASES = {"word-insert-section-tracked": insertion, "word-edit-sets-last-editor": last_editor, "word-review-contract-tracked": contract, "word-colleague-changes": colleague,
          "word-compare-versions": versions, "word-translate-keep-format": translate,
          "word-open-document-guard": locked}
 

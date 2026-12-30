@@ -2,6 +2,19 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.9] - 2026-12-31
+
+- `word`: `docx_ops.py edit` inserts new paragraphs with `{"after": …, "paragraphs": […]}`, tracked
+  with `--track`. Each takes a style of the document or, with `like`, the style, numbering and letter
+  format of an existing paragraph, without the tracked changes that one carries. It works on
+  documents that already have other people's changes, which stay untouched.
+  Why: `edit` only replaced text inside a paragraph and `diff` refuses such documents, so proposing a
+  new subsection needed a script of its own.
+  Rejecting the insertion gives back the document as it was, also after the last paragraph of a table
+  cell or of the document, before a table, and with a comment (checked with LibreOffice's accept all
+  and reject all).
+- Tests: selftest `word.insert-*`; eval `word-insert-section-tracked`; a trigger phrase.
+
 ## [0.1.8] - 2026-12-30
 
 - `pdf`: new optional command `pdf_ops.py extract FILE -o OUT.md`, which reads photos and poor scans

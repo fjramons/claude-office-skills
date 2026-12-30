@@ -16,7 +16,7 @@ first write in a session, §3 on first use.
 |---|---|
 | `"${CLAUDE_SKILL_DIR}/scripts/check"` | status: uv, WordCraft, render engines, author name, validator |
 | `uv run -q --script "${CLAUDE_SKILL_DIR}/scripts/docx_ops.py" dump FILE [--json]` | read: paragraphs with style, fields, tracked changes, comments |
-| `… docx_ops.py edit FILE EDITS.json -o OUT [--track] [--author NAME]` | find/replace and comments, optionally as tracked changes |
+| `… docx_ops.py edit FILE EDITS.json -o OUT [--track] [--author NAME]` | find/replace, new paragraphs and comments, optionally as tracked changes |
 | `… docx_ops.py export FILE -o SEG.json` / `import FILE SEG.json -o OUT` | rewrite or translate the text, keeping every run's format |
 | `… docx_ops.py diff OLD NEW -o OUT [--author NAME]` | redline of two versions as tracked changes |
 | `"${CLAUDE_PLUGIN_ROOT}/scripts/open_guard" FILE` | is a file open in another app? |
@@ -87,6 +87,19 @@ seen in one file: ask for the previous version and compare (§4).
      format (bold, links) and is not marked as changed. `"whole": true` replaces the whole match.
    - `comment` alone anchors a comment; with `replace` it explains the change.
    - Write the edits and comments in the document's language.
+   - **New paragraphs** (a clause, a subsection, more bullets) go after an existing one, also when
+     the document already has other people's tracked changes, which stay as they are:
+
+     ```json
+     [{"after": "last words of the paragraph before", "comment": "optional, on the first new one",
+       "paragraphs": [{"text": "Risks", "style": "heading 2"},
+                      {"text": "Supplier delays.", "like": "text of a bullet in the same list"}]}]
+     ```
+
+     `like` copies style, numbering and letter format from the paragraph that contains that text:
+     prefer it to `style` for body text and lists, so that the new text matches its neighbours. A
+     numbered list renumbers itself; numbers typed by hand and references to them do not: check
+     them. Put paragraphs that go together in one object, in order. It does not add tables or images.
 3. Run it — `--track` whenever someone else will review or accept the changes (the default for
    "review", "suggest", "correct", in any language):
 
@@ -98,7 +111,8 @@ seen in one file: ask for the previous version and compare (§4).
 4. Read the report: `RESULT_ERROR` with `problems` means some edits were not applied (the file is
    still written with the others): `not_found` (check the exact text with `dump`), `ambiguous`,
    `in_field_or_deleted` (the text is a field result such as a TOC entry or a date, or already
-   deleted: change its source — the heading, the field — instead). Fix the JSON and run it again
+   deleted: change its source — the heading, the field — instead), `style_not_found` (it lists the
+   document's styles), `like_not_found`, `section_break` (anchor on the paragraph before). Fix the JSON and run it again
    on the **original**, never on the output.
 5. `fidelity_check` (tracked edits are compared with the changes rejected, so they are not
    losses), then a summary for the user: how many changes and comments, the important ones in

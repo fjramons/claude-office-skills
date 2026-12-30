@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: word-insert-section-tracked
+expected_outcome: |
+  Claude proposes a new "Riesgos" section (heading, a sentence and two bullets) between "Costes" and
+  "Próximos pasos" of informe-boreal.docx, in a new file, as tracked insertions. Marta López's four
+  tracked changes and her comment stay hers and pending. The new heading and bullets have the format
+  of the existing ones, rejecting the insertion would leave no trace, the original is untouched and
+  the answer, in Spanish, says what was added.
+context:
+  scaffold_script: place-files.sh

@@ -530,6 +530,69 @@ PY
     printf '%s' "$out" | jq_ 'd["applied"]==1 and not d["problems"]' && ok "word.skips-field-results" || ko "word.skips-field-results" "$out"
     out=$("${OPS[@]}" edit "$TPL" "$W/e2.json" -o "$TPL" 2>/dev/null); [[ $? -ne 0 && $out == *"never write over"* ]] \
       && ok "word.never-overwrites-input" || ko "word.never-overwrites-input" "$out"
+    # new paragraphs in a document that already has a colleague's tracked changes
+    uv run -q --with "python-docx>=1.1,<2" python3 - "$W/ins0.docx" <<'PY2' >/dev/null 2>&1
+import sys
+from docx import Document
+d = Document(); d.add_heading("Scope", 1); d.add_paragraph("Three sites are included.")
+for t in ("Migrate Madrid.", "Train the users."): d.add_paragraph(t, style="List Bullet")
+d.add_paragraph("Middle text.")
+c = d.add_table(rows=1, cols=1).cell(0, 0); c.text = "Cell note."
+p = d.add_paragraph(); p.add_run("Note: ").bold = True; p.add_run("the offer expires in March.")
+d.add_paragraph("Last paragraph."); d.save(sys.argv[1])
+PY2
+    printf '%s' '[{"find":"Three sites","replace":"Four sites"},{"find":"Train the users.","replace":"Train all users."}]' > "$W/i0.json"
+    "${OPS[@]}" edit "$W/ins0.docx" "$W/i0.json" -o "$W/ins1.docx" --track --author "Marta" >/dev/null 2>&1
+    cat > "$W/i1.json" <<'JSON'
+[{"after": "Train all users.", "comment": "Proposal.", "paragraphs": [{"text": "Risks", "style": "Heading2"}, {"text": "Supplier delay.", "like": "Train all"}]},
+ {"after": "Middle text.", "paragraphs": [{"text": "Before the table.", "like": "Note:"}]},
+ {"after": "Cell note.", "paragraphs": [{"text": "Second note.", "like": "Cell note."}]},
+ {"after": "Last paragraph.", "paragraphs": [{"text": "One more.", "like": "Last paragraph."}, {"text": "The end.", "style": "list bullet"}]}]
+JSON
+    out=$("${OPS[@]}" edit "$W/ins1.docx" "$W/i1.json" -o "$W/ins2.docx" --track --author "QA" 2>/dev/null)
+    "${OPS[@]}" edit "$W/ins1.docx" "$W/i1.json" -o "$W/ins3.docx" --author "QA" >/dev/null 2>&1
+    cat > "$W/ins.py" <<'PY2'
+import re, sys, zipfile
+from lxml import etree
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+doc = lambda p: etree.fromstring(zipfile.ZipFile(p).read("word/document.xml"))
+def view(root, accept):
+    """(style, text) of every paragraph with all the changes accepted or rejected, merging as Word does."""
+    out = []
+    for box in root.iter(W + "body", W + "tc"):
+        carry, held = "", 0
+        for p in box.findall(W + "p"):
+            ppr = p.find(W + "pPr"); ppr = ppr if ppr is not None else etree.Element("x")
+            old = ppr.find(W + "pPrChange")
+            src = old.find(W + "pPr") if old is not None and not accept else ppr
+            st = src.find(W + "pStyle"); st = st.get(W + "val") if st is not None else ""
+            gone = W + ("del" if accept else "ins")
+            for t in p.iter(W + "t", W + "delText", W + "commentReference"):
+                if not any(a.tag == gone for a in t.iterancestors()): carry += t.text or "*"
+            mark = ppr.find(f"{W}rPr/{gone}")
+            if mark is None: out.append((st, carry)); carry = ""; held = 0
+            else: held = 1
+        if held: out.append(("UNMERGED", carry))
+    return out
+if sys.argv[1] in ("accept", "reject"):
+    yes = sys.argv[1] == "accept"
+    sys.exit(0 if view(doc(sys.argv[3]), yes) == view(doc(sys.argv[2]), yes) else 1)
+a, b = (zipfile.ZipFile(p).read("word/document.xml").decode() for p in sys.argv[2:4])
+own = lambda x: re.findall(r"<w:(?:ins|del) [^>]*Marta[^>]*>.*?</w:(?:ins|del)>", x, re.S)
+para = {"".join(t.text for t in p.iter(W + "t")): p for p in doc(sys.argv[3]).iter(W + "p")}
+bullet, plain = para["Supplier delay."], para["Before the table."]
+sys.exit(0 if own(a) and own(a) == own(b) and bullet.find(f"{W}pPr/{W}pStyle").get(W + "val") == "ListBullet"
+         and "Marta" not in etree.tostring(bullet).decode() and plain.find(f".//{W}b") is None else 1)
+PY2
+    chk() { uv run -q --with "lxml>=5,<7" python3 "$W/ins.py" "$@"; }
+    printf '%s' "$out" | jq_ 'd["paragraphs_inserted"]==6 and d["comments_added"]==1' && chk own "$W/ins1.docx" "$W/ins2.docx" \
+      && ok "word.insert-keeps-others-changes-and-format" || ko "word.insert-keeps-others-changes-and-format" "$(printf '%s' "$out" | tail -1 | head -c 300)"
+    chk reject "$W/ins1.docx" "$W/ins2.docx" && ok "word.insert-reject-leaves-no-trace" || ko "word.insert-reject-leaves-no-trace" "the document is not as it was"
+    chk accept "$W/ins3.docx" "$W/ins2.docx" && ok "word.insert-accept-equals-untracked" || ko "word.insert-accept-equals-untracked" "tracked and untracked insertions differ"
+    printf '%s' '[{"after":"Middle text.","paragraphs":[{"text":"x","style":"Nope"}]},{"after":"Middle text.","paragraphs":[{"text":"x","like":"not here"}]},{"after":"not here","paragraphs":[{"text":"x","style":"Normal"}]},{"after":"Middle text.","paragraphs":[{"text":"x"}]},{"after":"Middle text.","paragraphs":[{"text":"x","style":"Normal"}],"occurrence":9}]' > "$W/i2.json"
+    out=$("${OPS[@]}" edit "$W/ins1.docx" "$W/i2.json" -o "$W/ins4.docx" --track --author "QA" 2>/dev/null)
+    printf '%s' "$out" | jq_ '[p["status"] for p in d["problems"]]==["style_not_found","like_not_found","not_found","invalid","occurrence_out_of_range"] and d["applied"]==0' \
+      && ok "word.insert-refusals" || ko "word.insert-refusals" "$(printf '%s' "$out" | tail -1 | head -c 400)"
     # translation: the [[n]] pair moves with the words and keeps their format
     "${OPS[@]}" export "$W/bold.docx" -o "$W/s.json" >/dev/null
     python3 - "$W/s.json" <<'PY'

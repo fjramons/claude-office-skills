@@ -22,6 +22,7 @@
  {"query": "únéme estos tres PDFs (contrato.pdf, anexo1.pdf, anexo2.pdf) en uno solo y quita la página en blanco que tiene el anexo 2 al final", "expect": "pdf"},
  {"query": "tengo que mandar nominas-octubre.pdf a la gestoría pero sin los DNI ni las cuentas bancarias de los empleados, tápalos bien que no se puedan copiar", "expect": "pdf"},
  {"query": "fill in solicitud-beca.pdf with my details: name Laura Ruiz, born 03/04/2001, email laura@example.com, and tick the 'full time' box", "expect": "pdf"},
+ {"query": "pásame a Markdown las tablas de estas fotos de nóminas (nomina-enero.jpg, nomina-febrero.jpg, nomina-marzo.jpg) con algo que funcione en local, no quiero que salgan de mi ordenador", "expect": "pdf"},
  {"query": "este escaneo del contrato de alquiler no deja buscar texto, ¿le puedes pasar el OCR?", "expect": "pdf"},
  {"query": "my thesis.pdf is 38 MB and the university portal only accepts 10 MB, can you shrink it without making the figures unreadable?", "expect": "pdf"},
  {"query": "ponle número de página y una marca de agua de BORRADOR a propuesta-final.pdf", "expect": "pdf"},

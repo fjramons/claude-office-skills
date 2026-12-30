@@ -157,6 +157,36 @@ def invoices(dest):
     im.save(dest / "factura-febrero.jpg", quality=95, dpi=(300, 300))
 
 
+def photo_table(dest):
+    """A phone photo (tilted, shaded, soft) of a bank statement; two rows have an empty cell in the
+    middle, so a reading that ignores columns puts the figure under the wrong heading."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageFilter
+    rows = [("Fecha", "Concepto", "Cargo", "Abono", "Saldo"),
+            ("02/11/2026", "Recibo de la luz", "83,47", "", "1.916,53"),
+            ("05/11/2026", "Transferencia recibida", "", "640,00", "2.556,53"),
+            ("09/11/2026", "Seguro del hogar", "142,82", "", "2.413,71"),
+            ("14/11/2026", "Devolución de compra", "", "38,95", "2.452,66"),
+            ("21/11/2026", "Supermercado", "117,68", "", "2.334,98")]
+    im = Image.new("RGB", (1500, 900), (250, 249, 245))
+    d = ImageDraw.Draw(im)
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 28)
+    except OSError:
+        font = ImageFont.load_default(28)
+    d.text((60, 60), "Movimientos de la cuenta. Noviembre de 2026", fill=(25, 25, 25), font=font)
+    xs = (60, 280, 760, 980, 1200, 1440)
+    for r, row in enumerate(rows):
+        y = 160 + 90 * r
+        for k, t in enumerate(row):
+            d.rectangle((xs[k], y, xs[k + 1], y + 90), outline=(60, 60, 60), width=2)
+            w = d.textlength(t, font=font)
+            d.text((xs[k] + 14 if k < 2 else xs[k + 1] - 14 - w, y + 28), t, fill=(25, 25, 25), font=font)
+    im = im.rotate(-3, expand=True, fillcolor=(92, 70, 52), resample=Image.BICUBIC)
+    shade = Image.linear_gradient("L").resize(im.size).point(lambda v: 150 + v * 105 // 255).rotate(180)
+    im = ImageChops.multiply(im, Image.merge("RGB", (shade,) * 3)).filter(ImageFilter.GaussianBlur(1.1))
+    im.save(dest / "extracto-foto.jpg", quality=72)
+
+
 def main():
     case, dest = sys.argv[1], Path(sys.argv[2])
     dest.mkdir(parents=True, exist_ok=True)
@@ -166,6 +196,8 @@ def main():
         flat_form(dest)
     elif case == "pdf-merge-invoices-for-email":
         invoices(dest)
+    elif case == "pdf-extract-photo-table":
+        photo_table(dest)
     else:
         sys.exit(f"unknown case {case}")
 

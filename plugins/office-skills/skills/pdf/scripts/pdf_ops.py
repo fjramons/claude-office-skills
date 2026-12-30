@@ -8,7 +8,8 @@ Every command that changes a PDF works on a staged copy and writes a NEW file (-
 not exist); the input is never touched. Page lists are 1-based: "1-3,6,9-".
 
   info FILE [--json]              pages, size, metadata, encryption, form fields, scanned pages
-  merge -o OUT FILE[#PAGES] ...   join PDFs (also images, .txt) in order; FILE#2-4 takes some pages
+  merge -o OUT FILE[#PAGES] ...   join PDFs (also images, .txt) in order; FILE#2-4 takes some pages;
+                                  a single image or .txt is converted to PDF
   pages FILE -o OUT [--keep P] [--delete P] [--order P] [--rotate P=DEG ...]
   split FILE OUTDIR [--every N | --before P | --bookmarks | --ranges P P ... | --size-mb X]
   form FILE                       the fillable fields: name, type, value, options, page
@@ -32,6 +33,11 @@ not exist); the input is never touched. Page lists are 1-based: "1-3,6,9-".
   ocr FILE -o OUT [--lang spa+eng] [--force]
         make scanned pages searchable: ocrmypdf + tesseract when installed (any language),
         otherwise PdfCraft's built-in reader (English only).
+  extract FILE -o OUT.md [--pages P] [--tables] [--careful]
+        read a scan or a PHOTO (PDF, JPEG, PNG...) into Markdown with a vision model that runs on this
+        computer (llama.cpp + the model named in PDF_OCR_MODEL / PDF_OCR_MMPROJ; optional).
+        --tables reads the tables a second time, by cells, and lists the figures on which both
+        readings disagree. --careful uses the second model, PDF_OCR_CAREFUL_MODEL (slower).
   compress FILE -o OUT [--mobile]
   pdfa FILE -o OUT [--level 2b|3b]
   number FILE -o OUT [--format "<<1>> / <<n>>"] [--where footer_center] [--skip-first] [--start N]
@@ -52,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -249,13 +256,21 @@ def cmd_merge(out, items, conflicts):
             need_plain(f)
         paths.append(f)
         pages.append(rng or None)
-    if len(paths) < 2:
-        done(False, error="merge needs at least two inputs")
+    if len(paths) < 2 and paths[0].lower().endswith(".pdf"):
+        done(False, error="merge needs at least two inputs (or one image or .txt to convert); "
+                          "to take some pages of one PDF use `pages --keep`")
     out = new_output(out, paths)
     with Stage("merge") as st:
         staged = [st.copy(p, f"{k:02d}-{Path(p).name}") for k, p in enumerate(paths, 1)]
         tmp = st.dir / "merged.pdf"
+        single = len(staged) == 1   # PdfCraft only combines two or more: convert it twice, keep the first
+        if single:
+            staged, pages = staged * 2, pages * 2
         r = st.call("doc_combine", paths=[str(p) for p in staged], pages=pages, out=str(tmp), field_conflicts=conflicts)
+        if single:
+            half = st.dir / "single.pdf"
+            st.call("page_extract", doc=st.open(tmp), pages=list(range(1, page_count(tmp) // 2 + 1)), out=str(half))
+            tmp = half
         res = deliver(tmp, out)
     done(True, output=res, pages=page_count(res), inputs=len(paths), renamed_fields=r.get("renamed_fields", []))
 
@@ -653,6 +668,72 @@ def cmd_ocr(path, out, lang, force):
          chars=sum(len(t) for t in texts))
 
 
+def cmd_extract(path, out, pages, tables, careful):
+    import local_ocr as lo
+    need_plain(path)
+    out = new_output(out, [path])
+    cfg, why = lo.config(careful)
+    if not cfg:
+        done(False, error=why, hint="`extract` is optional. Without it: `ocr` (tesseract) for scans, or look at the "
+                                    "page image yourself. Do not download a model unless the user asks for it")
+    with tempfile.TemporaryDirectory() as td:
+        if Path(path).read_bytes()[:5] == b"%PDF-":
+            n = page_count(path)
+            try:
+                sel = page_list(pages, n) if pages else list(range(1, n + 1))
+            except ValueError as e:
+                done(False, error=str(e))
+            for p in sel:
+                run(["pdftoppm", "-r", "200", "-f", str(p), "-l", str(p), "-singlefile", "-png", str(path), f"{td}/{p}"])
+            images = [(p, Path(td) / f"{p}.png") for p in sel]
+            texts = page_texts(path)
+            with_text = [p for p in sel if p <= len(texts) and len(texts[p - 1].strip()) >= 20]
+        else:
+            images, with_text = [(1, Path(path))], []
+        parts, empty, incomplete, disagree, ntables = [], [], [], {}, 0
+        t0 = time.time()
+        with lo.Server(cfg) as srv:
+            for p, img in images:
+                try:
+                    png = lo.prepare(img)
+                except OSError as e:
+                    raise RuntimeError(f"page {p} could not be read as an image: {e}")
+                text, complete = srv.ask(png)
+                if not complete or lo.looping(text):
+                    incomplete.append(p)
+                text = lo.inline_tables(text).strip()
+                if not text:
+                    empty.append(p)
+                if tables:
+                    ans, complete = srv.ask(png, tables=True)
+                    if not complete or lo.looping(ans):
+                        incomplete.append(p)
+                    found = lo.html_tables(ans) if cfg["glm"] else ([ans] if "|" in ans else [])
+                    ntables += len(found)
+                    # every figure of the table must also be in the plain reading of the page
+                    diff = lo.numbers("\n".join(found)) - lo.numbers(text)
+                    if diff:
+                        disagree[p] = sorted(diff)[:20]
+                    text += "".join(f"\n\n<!-- page {p}, table {k} -->\n\n{t}" for k, t in enumerate(found, 1))
+                parts.append((f"<!-- page {p} -->\n\n" if len(images) > 1 else "") + text)
+                print(f"[pdf_ops] page {p} read ({time.time() - t0:.0f} s)", file=sys.stderr, flush=True)
+        tmp = Path(td) / "out.md"
+        tmp.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        res = deliver(tmp, out)
+    rep = {"output": res, "engine": cfg["name"], "pages": len(images), "seconds": round(time.time() - t0),
+           "pages_without_text": empty, "pages_incomplete": sorted(set(incomplete)),
+           "review": "read by a language model: a wrong name or figure looks plausible; check the ones that matter "
+                     "against the page"}
+    if tables:
+        rep.update(tables=ntables, figures_to_check=disagree)
+    if with_text:
+        rep["pages_with_own_text"] = with_text
+        rep["hint"] = "those pages already have a text layer: `pdftotext -layout` is exact and faster if it is good"
+    if len(empty) == len(images):
+        done(False, error="nothing could be read", **rep)
+    done(True, **rep)
+
+
 def cmd_compress(path, out, mobile):
     need_plain(path)
     out = new_output(out, [path])
@@ -838,6 +919,8 @@ def main():
     p = sub.add_parser("audit"); p.add_argument("file")
     p = sub.add_parser("ocr"); p.add_argument("file"); p.add_argument("-o", "--output", required=True)
     p.add_argument("--lang"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("extract"); p.add_argument("file"); p.add_argument("-o", "--output", required=True)
+    p.add_argument("--pages"); p.add_argument("--tables", action="store_true"); p.add_argument("--careful", action="store_true")
     p = sub.add_parser("compress"); p.add_argument("file"); p.add_argument("-o", "--output", required=True)
     p.add_argument("--mobile", action="store_true")
     p = sub.add_parser("pdfa"); p.add_argument("file"); p.add_argument("-o", "--output", required=True)
@@ -869,6 +952,7 @@ def main():
             cmd_redact(a.file, a.output, a.preset, a.find, a.regex, a.dry_run, a.keep_hidden)
         elif c == "audit": cmd_audit(a.file)
         elif c == "ocr": cmd_ocr(a.file, a.output, a.lang, a.force)
+        elif c == "extract": cmd_extract(a.file, a.output, a.pages, a.tables, a.careful)
         elif c == "compress": cmd_compress(a.file, a.output, a.mobile)
         elif c == "pdfa": cmd_pdfa(a.file, a.output, a.level)
         elif c == "number": cmd_number(a.file, a.output, a.format, a.where, a.skip_first, a.start, a.size)

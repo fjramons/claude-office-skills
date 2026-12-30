@@ -4,7 +4,7 @@
 Required: uv (scripts), PdfCraft (every edit) and poppler-utils (pdfinfo, pdftotext, pdftoppm: reading,
 verifying and previews).
 Optional: ocrmypdf + tesseract with the user's language (OCR beyond English), Ghostscript (embedding
-fonts for PDF/A), qpdf (structure checks).
+fonts for PDF/A), qpdf (structure checks), a local vision model with llama.cpp (`extract`).
 Prints one JSON line, then `STATUS ok|degraded|missing`. Exit 0 ok, 1 degraded, 5 missing.
 """
 import json
@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 PLUGIN = HERE.parents[2]
 sys.path.insert(0, str(PLUGIN / "scripts" / "lib"))
 import officeconfig as oc  # noqa: E402
+import local_ocr  # noqa: E402
 
 ISO3 = {"es": "spa", "en": "eng", "fr": "fra", "de": "deu", "it": "ita", "pt": "por", "ca": "cat"}
 
@@ -45,6 +46,11 @@ def main():
            "ghostscript": bool(shutil.which("gs")), "qpdf": bool(shutil.which("qpdf")),
            "setup": oc.get("SETUP_DONE_PDF", "") or "pending", "lang": env.get("lang", "")}
     hints = []
+    for key, name, careful in (("extract", "PDF_OCR_MODEL", False), ("extract_careful", "PDF_OCR_CAREFUL_MODEL", True)):
+        cfg, why = local_ocr.config(careful)
+        rep[key] = cfg["name"] if cfg else ""
+        if not cfg and oc.get(name, ""):   # optional: only a broken configuration is worth a hint
+            hints.append(f"`{key.replace('_', ' --')}` is configured but cannot run: {why}")
     if not (rep["ocrmypdf"] and want in have_langs) and want != "eng":
         hints.append(f"OCR in '{want}' needs ocrmypdf and tesseract data for it "
                      f"(Debian/Ubuntu/Mint: sudo apt install ocrmypdf tesseract-ocr-{want}); "

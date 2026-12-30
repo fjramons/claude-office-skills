@@ -10,7 +10,7 @@ DeckCraft, PdfCraft) and ONLYOFFICE — while keeping files received from Micros
 | **word** | Create, edit, review and comment Word documents; translate keeping the format. |
 | **sheets** | Data, formulas, charts and pivot tables; extract tables from PDF or Word into a spreadsheet. |
 | **slides** | Presentations from a script, notes or a template, with freely licensed images, native vector shapes and animations. |
-| **pdf** | Merge, reorder and split; fill forms (also printed ones without fields) with a visual signature; redact personal data and prove it is gone; OCR scans (Spanish too); compress, PDF/A, page numbers; passwords typed only by you. |
+| **pdf** | Merge, reorder and split; fill forms (also printed ones without fields) with a visual signature; redact personal data and prove it is gone; OCR scans (Spanish too); read photos and poor scans into Markdown with a local model (optional); compress, PDF/A, page numbers; passwords typed only by you. |
 
 The skills talk to you in **your language** (they are written in English; Claude answers and
 relays every script message in the language you use, or your system locale).
@@ -36,6 +36,7 @@ Measurements behind these choices: [`docs/compat-matrix.md`](docs/compat-matrix.
 | pandoc, [`uv`](https://docs.astral.sh/uv/) | Markdown → Word, Python helpers |
 | LibreOffice (optional) | fallback renderer; the built-in skills' recalculation |
 | poppler-utils; ocrmypdf + tesseract language data, Ghostscript (optional) | pdf skill: reading and checks; OCR beyond English; PDF/A of files without embedded fonts |
+| llama.cpp and a vision model such as GLM-OCR (optional) | pdf skill: `extract`, photos and poor scans to Markdown without leaving your computer |
 | ONLYOFFICE Document Builder (optional) | scripted edits with OnlyOffice's engine; installed on request by `docbuilder.sh` |
 
 Linux is supported and tested. macOS is expected to work for the native apps but is untested.

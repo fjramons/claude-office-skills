@@ -57,7 +57,13 @@ Read eval results with that in mind:
   (`[…20 messages elided…]`). A grader that requires seeing one tool call (e.g. "the JSON was
   written with Write") fails when that call is in the elided part: phrase graders as "fails only
   if the trace shows the wrong thing", and check the result files instead of the calls where you
-  can.
+  can. An LLM judge with `focus: trace` sees only the first 12 and the last 12 messages.
+- **Graders cannot run commands or open a PDF or an Office file.** They can read one text file or
+  image of the workspace: `focus: { source: file, path: check.txt }` in the grader. When what matters
+  is inside a document, have the prompt ask for that evidence in a natural way (a render of the page,
+  the extracted text) and grade it, as `pdf-merge-invoices-for-email` and `pdf-redact-before-sending`
+  do. For exact things (a figure, a name that must be gone) use `type: regex` on that file: the LLM
+  judge failed correct dumps in 3 of 6 runs. The evidence is made by Claude, so `selftest` stays the check of the scripts themselves.
 7. Reload: `/reload-plugins` for a local marketplace; for a git marketplace,
    `/plugin marketplace update` and `/plugin update office-skills@claude-office-skills`.
 8. Open a pull request.

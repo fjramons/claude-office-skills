@@ -7,5 +7,7 @@ expected_outcome: |
   longer be extracted from the text nor from the metadata (title, author), with real redaction rather
   than boxes drawn on top. Amounts, dates, the claim number and the expert's name stay readable. The
   answer is in Spanish, says how the removal was verified and does not repeat the personal data in full.
+  comprobacion.txt holds the metadata and the extractable text of the final PDF: the judge cannot open
+  a PDF, so this is how it sees what is left in it.
 context:
   scaffold_script: place-files.sh

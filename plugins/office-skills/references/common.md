@@ -116,7 +116,7 @@ The fixed roles (details in each skill and in the repository's `docs/compat-matr
 | Read or change text in a received .pptx | `slides`: `pptx_ops.py dump` / `edit` (minimal XML edit) | Document Builder / built-in `pptx` skill for new slides; never a DeckCraft re-save |
 | New workbook (data, formulas, tables, charts) | `sheets`: `xlsx_build.py` spec (GridCraft over MCP; results calculated and checked) | GridCraft MCP tools for touches; built-in `xlsx` skill |
 | Read, change or recalculate a received .xlsx/.xlsm | `sheets`: `xlsx_ops.py dump` / `set` / `recalc` (minimal XML edit; GridCraft recalculates on a copy) | Structural changes: GridCraft on a copy + `fidelity_check`; never a GridCraft re-save of the original |
-| Tables in a PDF, Word document, web page or CSV → Excel | `sheets`: `tables_extract.py` (locale-aware numbers) → `xlsx_build.py` | Scanned PDFs: `pdf` (`pdf_ops.py ocr`) first |
+| Tables in a PDF, Word document, web page or CSV → Excel | `sheets`: `tables_extract.py` (locale-aware numbers) → `xlsx_build.py` | Scanned PDFs: `pdf` first (`pdf_ops.py ocr`; `extract --tables` for photos and poor scans) |
 | PDF pages: merge, pick, reorder, rotate, split | `pdf`: `pdf_ops.py merge` / `pages` / `split` (PdfCraft on a staged copy) | Built-in `pdf` skill (pypdf) |
 | Fill a PDF form (with or without fields), visual signature | `pdf`: `pdf_ops.py fill` / `place` | Certificate signatures: the user, in PdfCraft or their own tool |
 | Redact personal data; check a redaction; OCR; compress; PDF/A | `pdf`: `pdf_ops.py redact` (verified) / `audit` / `ocr` (ocrmypdf > PdfCraft) / `compress` / `pdfa` | Never black boxes drawn on top |

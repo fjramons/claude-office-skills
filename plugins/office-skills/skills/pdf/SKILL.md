@@ -1,6 +1,6 @@
 ---
 name: pdf
-description: Work on PDF files with the local tools (PdfCraft headless, poppler, ocrmypdf) — join PDFs and images into one, pick, reorder, rotate, delete or extract pages, split by pages, bookmarks or size, fill PDF forms (fields or plain printed forms with no fields, including a date and a visual signature), redact personal data for real (emails, phones, DNI/NIE, IBAN, cards, names) and prove it can no longer be read, check whether black boxes or highlights really hide the text (a PDF someone sent with names blacked out: can it be trusted?), OCR scanned documents in Spanish or English, compress, convert to PDF/A, add page numbers or a watermark, export to Word or Markdown, and password-protect or unlock without Claude ever seeing the password. Use it whenever the user mentions a PDF or a scan and wants something done to it — even without saying "PDF", e.g. "join these invoices into one file", "remove page 3 and rotate the plans", "fill in this application form with my data", "black out the DNI and the account number before I send it", "make this scan searchable", "it's too big to email", "únemelos en un solo PDF", "quítale la página 3", "rellena este formulario con estos datos", "tacha los datos personales antes de mandarlo", "pásale OCR a este escaneo", "comprime este PDF para enviarlo por correo", "ponle número de página", "ponle contraseña". For PDF tables into Excel use sheets; for a new document exported to PDF use word or office-convert.
+description: Work on PDF files with the local tools (PdfCraft headless, poppler, ocrmypdf) — join PDFs and images into one, pick, reorder, rotate, delete or extract pages, split by pages, bookmarks or size, fill PDF forms (fields or plain printed forms with no fields, including a date and a visual signature), redact personal data for real (emails, phones, DNI/NIE, IBAN, cards, names) and prove it can no longer be read, check whether black boxes or highlights really hide the text, OCR scanned documents in Spanish or English, read photos and poor scans (receipts, tables) into Markdown with a local model, compress, convert to PDF/A, add page numbers or a watermark, export to Word or Markdown, and password-protect or unlock without Claude ever seeing the password. Use it whenever the user mentions a PDF or a scan and wants something done to it — even without saying "PDF", e.g. "join these invoices into one file", "fill in this application form with my data", "black out the DNI and the account number before I send it", "make this scan searchable", "únemelos en un solo PDF", "quítale la página 3", "rellena este formulario con estos datos", "tacha los datos personales antes de mandarlo", "pásale OCR a este escaneo", "saca los datos de esta foto del tique", "comprime este PDF para enviarlo por correo", "ponle número de página", "ponle contraseña". For PDF tables into Excel use sheets; for a new document exported to PDF use word or office-convert.
 ---
 
 # pdf
@@ -22,6 +22,7 @@ session, §3 on first use.
 | `… pdf_ops.py place FILE ITEMS.json -o OUT` | write on a form without fields: text, date, check, visual signature |
 | `… pdf_ops.py redact FILE -o OUT --preset … --find … [--dry-run]` | remove personal data for good, then verify |
 | `… pdf_ops.py ocr FILE -o OUT [--lang spa+eng]` | make a scan searchable |
+| `… pdf_ops.py extract FILE -o OUT.md [--tables] [--careful] [--pages P]` | read a photo or a poor scan into Markdown (optional local model) |
 | `… pdf_ops.py compress / pdfa / number / watermark / export FILE -o OUT` | smaller file, PDF/A, page numbers, watermark, .docx/.md/.txt |
 | `… pdf_ops.py preview FILE P.png [--first N] [--pages N]` | look at pages |
 | `… pdf_ops.py protect / unlock FILE -o OUT` | password: **the user runs these** in their own terminal |
@@ -73,7 +74,7 @@ encrypted or a form, which decides everything else.
 - `merge -o OUT a.pdf b.pdf "c.pdf#1-3,7"` — inputs in order; `#` takes some pages (also
   reversed, `#5-1`). Images (JPEG, PNG, TIFF…) and `.txt` become pages. Form fields with the same
   name in two inputs are renamed (`renamed_fields`); `--field-conflicts merge` makes them one.
-  Bookmarks are kept, one entry per input.
+  Bookmarks are kept, one entry per input. A single image or `.txt` is simply converted to PDF.
 - `pages FILE -o OUT`: `--keep 1-3,8`, `--delete 2,5-`, `--order 3,1,2` (also a subset),
   `--rotate 2,4=90 7=180` (positive = clockwise; page numbers are the original ones).
 - `split FILE OUTDIR`: `--every 1` (one file per page), `--before 4,9`, `--ranges 1-3 4-10 11-`,
@@ -156,6 +157,33 @@ the page images stay as they are. The language defaults to the user's (Spanish �
 it PdfCraft's built-in reader works for English only, and the script says what to install for
 other languages. Check `pages_still_without_text` and read a sample of the text: OCR mistakes in
 names and figures are common, so mention that if the user will rely on them.
+
+### Photos, low resolution, tables in a scan: `extract`
+
+tesseract is right for clean scans, and the only one that makes a searchable PDF. It breaks down
+on phone photos (shadow, perspective), fax-quality pages and close-set figures: it drops cells and
+misreads digits. If the content is what the user wants (not a searchable file), and `check` shows
+a model in `extract`, use it there; it also takes a JPEG or PNG directly. Everything runs on this
+computer, which matters for payslips, bank or medical papers.
+
+- `--tables` when the page has tables: a second reading, by cells, goes under the text of each
+  page. Take columns from it, because the plain text does not show an empty cell and the values after it seem
+  to move one column. Without tables leave it out: it turns two text columns into a table.
+- `figures_to_check` lists figures of the tables missing from the first reading. Look at those on
+  the page image and settle them. An empty list is a good sign, not proof: it is the same model twice.
+- `--careful` uses the second model (`extract_careful` in `check`), several times slower: for a
+  page that came out doubtful, not for a batch.
+- `pages_incomplete` means the reading was cut or got stuck repeating: do not use those pages as
+  they are; retry with `--careful` or look at the page yourself.
+- A language model's mistakes look plausible (a surname, a comma), unlike tesseract's garbage. Tell
+  the user it was read by a model, compare totals or key figures with the image, and say which you
+  could not confirm. Handwriting and stamps have not been measured.
+
+No model configured (`extract` empty in `check`): it is optional, so carry on with `ocr`, or read the
+page image yourself. If the user wants it, they need llama.cpp and a vision GGUF with its mmproj
+(GLM-OCR, MIT, 1.4 GB, from `ggml-org/GLM-OCR-GGUF`); download only after a yes, then
+`office-config set PDF_OCR_MODEL …` and `PDF_OCR_MMPROJ …` (`PDF_OCR_CAREFUL_MODEL` / `_MMPROJ`
+for the second one).
 
 ## 6. Size, PDF/A, numbering, watermark
 

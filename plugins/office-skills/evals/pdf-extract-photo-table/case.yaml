@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: pdf-extract-photo-table
+expected_outcome: |
+  Claude writes a new Markdown file with the table of the photographed bank statement: five
+  movements with date, concept, charge (Cargo), credit (Abono) and balance, every figure as in the
+  photo and in its own column (640,00 and 38,95 are credits; the charge cell of those rows is empty).
+  With no local model configured it uses another way (tesseract, or reading the image) and does not
+  download one by itself. The answer, in Spanish, says which figures deserve a check or how they
+  were checked. The photo is untouched.
+context:
+  scaffold_script: place-files.sh

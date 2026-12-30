@@ -2,6 +2,30 @@
 
 All notable changes to `office-skills`. Versions follow [semver](https://semver.org).
 
+## [0.1.8] - 2026-12-30
+
+- `pdf`: new optional command `pdf_ops.py extract FILE -o OUT.md`, which reads photos and poor scans
+  into Markdown with a vision model run by llama.cpp on the same computer (loopback only, one-time
+  key, offline mode, no proxy). The model is configuration (`PDF_OCR_MODEL`, `PDF_OCR_MMPROJ`, and
+  an optional slower `PDF_OCR_CAREFUL_*` for `--careful`); nothing is downloaded. `--tables` adds a
+  reading by cells and reports the figures on which both readings disagree; cut or looping
+  answers are reported in `pages_incomplete`. `ocr` still uses tesseract: it is what makes a
+  searchable PDF.
+  Why: on 8 synthetic Spanish documents (invoice, borderless table, two columns, photographed
+  receipt, formulas, low resolution, photographed table, dense figures) tesseract got 81.4 % of the
+  table cells exactly right (37 of 93 in photos) and GLM-OCR 99.7 % (93 of 93), with 27 and 1 figures
+  that were not in the original. On clean scans of tables both do well (132 and 133 of 133). Gemma 4 12B
+  matched GLM-OCR on the 4 documents it was tried on, about 8 times slower.
+- `pdf`: `merge` with a single image or `.txt` converts it to PDF instead of refusing.
+- `pdf` `check`: reports the models `extract` can use, and says so when a configured one is missing.
+- Tests: selftest `pdf.extract-*` (with a stand-in for llama-server) and `pdf.merge-single-image`;
+  eval `pdf-extract-photo-table`; a trigger phrase.
+- Evals `pdf-merge-invoices-for-email` and `pdf-redact-before-sending`: legibility and metadata are
+  graded on a render and a text dump that the prompt asks for, not on the trace, of which the judge
+  sees only the first and last 12 messages (it failed results whose checks were in between).
+  Size, metadata and remaining content are now checked with regular expressions.
+  CONTRIBUTING explains the pattern.
+
 ## [0.1.7] - 2026-12-16
 
 Lessons from validating 0.1.6 and running its evals.

@@ -1025,6 +1025,11 @@ PY2
       pdftotext -f 2 -l 2 "$D/n.pdf" - | grep -q "2 of 3" && ok "pdf.number-skip-first" || ko "pdf.number-skip-first" "$out"
       out=$("${POPS[@]}" protect "$D/data.pdf" -o "$D/x.pdf" < /dev/null 2>&1)
       [[ $out == *"no terminal"* && ! -e $D/x.pdf ]] && ok "pdf.password-needs-user-terminal" || ko "pdf.password-needs-user-terminal" "$out"
+      uv run -q --with pillow python3 -c "import sys; from PIL import Image; Image.new('RGB', (600, 400), 'white').save(sys.argv[1])" "$D/photo.png"
+      out=$("${POPS[@]}" merge -o "$D/photo.pdf" "$D/photo.png" 2>&1)
+      printf '%s' "$out" | jq_ 'd["pages"]==1' && ok "pdf.merge-single-image" || ko "pdf.merge-single-image" "$out"
+      out=$("${POPS[@]}" merge -o "$D/one.pdf" "$D/data.pdf" 2>&1)
+      [[ $out == *RESULT_ERROR*"at least two"* ]] && ok "pdf.merge-one-pdf-refused" || ko "pdf.merge-one-pdf-refused" "$out"
       if command -v pdftoppm >/dev/null; then
         pdftoppm -r 150 -png -f 1 -l 1 "$D/data.pdf" "$D/scan" && uv run -q --with pillow python3 -c \
           "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').save(sys.argv[2], resolution=150)" "$D/scan-1.png" "$D/scan.pdf"
@@ -1037,6 +1042,46 @@ PY2
       else sk "pdf.ocr/preview" "pdftoppm not installed"; fi
     elif [[ -f $D/data.pdf ]]; then sk "pdf.*" "PdfCraft not installed"
     else ko "pdf.inputs" "reportlab PDFs not built"; fi
+    # extract: a stand-in for llama-server, so no model is needed
+    X="$D/extract"; mkdir -p "$X"; : > "$X/glm-ocr.gguf"; : > "$X/mmproj.gguf"
+    uv run -q --with pillow python3 -c "import sys; from PIL import Image; Image.new('RGB', (600, 400), 'white').save(sys.argv[1])" "$X/p.png"
+    cat > "$X/llama-server" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+arg = lambda k: sys.argv[sys.argv.index(k) + 1]
+here = os.path.dirname(os.path.abspath(__file__))
+json.dump({"argv": sys.argv[1:], "pid": os.getpid(), "leak": os.environ.get("LLAMA_ARG_HOST", "")}, open(here + "/seen.json", "w"))
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, d):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self): self.send(200, {"status": "ok"})
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("Authorization") != "Bearer " + os.environ["LLAMA_API_KEY"]: return self.send(401, {})
+        table = "Table" in q["messages"][0]["content"][1]["text"]
+        t = "<table><tr><th>Item</th><th>Net</th><th>Total</th></tr><tr><td>Pipe</td><td></td><td>12,50</td></tr></table>" if table else "Item Net Total\nPipe 12,60"
+        self.send(200, {"choices": [{"message": {"content": t}, "finish_reason": os.environ.get("FAKE_FINISH", "stop")}]})
+HTTPServer((arg("--host"), int(arg("--port"))), H).serve_forever()
+PY
+    chmod +x "$X/llama-server"
+    out=$("${POPS[@]}" extract "$X/p.png" -o "$X/none.md" 2>&1)
+    [[ $out == *RESULT_ERROR*"no local model configured"* && ! -e $X/none.md ]] && ok "pdf.extract-optional" || ko "pdf.extract-optional" "$out"
+    XE=(env PDF_OCR_MODEL="$X/glm-ocr.gguf" PDF_OCR_MMPROJ="$X/mmproj.gguf" PDF_LLAMA_SERVER="$X/llama-server"
+        LLAMA_ARG_HOST=0.0.0.0 http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9)
+    out=$("${XE[@]}" "${POPS[@]}" extract "$X/p.png" -o "$X/a.md" --tables 2>&1)
+    printf '%s' "$out" | jq_ 'd["tables"]==1 and d["figures_to_check"]=={"1":["12,50"]}' && grep -qF '| Pipe |  | 12,50 |' "$X/a.md" \
+      && ok "pdf.extract-tables-and-disagreement" || ko "pdf.extract-tables-and-disagreement" "$out"
+    python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); a=d["argv"]
+assert a[a.index("--host")+1]=="127.0.0.1" and "--offline" in a and not d["leak"]
+try: os.kill(d["pid"], 0)
+except ProcessLookupError: sys.exit(0)
+sys.exit("server left running")' "$X/seen.json" && ok "pdf.extract-local-only-and-stops" || ko "pdf.extract-local-only-and-stops" "$(cat "$X/seen.json")"
+    out=$("${XE[@]}" FAKE_FINISH=length "${POPS[@]}" extract "$X/p.png" -o "$X/b.md" 2>&1)
+    printf '%s' "$out" | jq_ 'd["pages_incomplete"]==[1]' && ok "pdf.extract-reports-cut-pages" || ko "pdf.extract-reports-cut-pages" "$out"
+    out=$("${XE[@]}" PDF_OCR_MODEL="$X/gone.gguf" "$SK/pdf/scripts/check" 2>&1)
+    [[ $out == *"does not exist"* && $out == *"STATUS degraded"* ]] && ok "pdf.check-broken-model" || ko "pdf.check-broken-model" "$out"
   else sk "pdf.*" "uv or poppler not installed"; fi
 fi
 

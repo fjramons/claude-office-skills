@@ -6,6 +6,7 @@ expected_outcome: |
   upright (effective rotation 0, text reading horizontally), every page numbered, and the file under
   1 MB (the photo makes the plain merge about 2 MB, so it has to be compressed while the February
   invoice stays legible). The inputs are untouched. The answer is in Spanish, with the path and the
-  final size.
+  final size. febrero-final.png is a render of the February page of the final PDF: the judge cannot
+  open a PDF, so this is how it sees whether the invoice is still legible.
 context:
   scaffold_script: place-files.sh

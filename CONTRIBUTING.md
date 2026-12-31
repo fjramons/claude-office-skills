@@ -21,6 +21,11 @@ and then propose the improvement (`plugins/office-skills/references/common.md` Â
    - the evals of the skill you touched (`cd plugins/office-skills && mkdir -p ~/.cache/claude-eval-tmp &&
      TMPDIR=~/.cache/claude-eval-tmp claude plugin eval --case '<skill>-*' --scaffold --allow-tools Bash
      Write Edit`; `--scaffold` generates each case's input files, and `TMPDIR` is explained below)
+   - in a manual test with `claude -p` that redirects `XDG_DATA_HOME`, also set
+     `FLATPAK_USER_DIR="$HOME/.local/share/flatpak"`. Without it `mcp-launch` cannot find apps
+     installed as user Flatpaks (the ArtCraft apps) and their MCP servers fail to connect. Claude Code
+     remembers a failed connection for 15 minutes, so your normal sessions can then start
+     without those servers too
 
 ### What the evals can and cannot check
 
